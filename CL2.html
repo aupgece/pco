@@ -919,6 +919,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
   body.view-only #addRowBtn,
   body.view-only #addRowBtn2,
   body.view-only #manageLists,
+  body.view-only #exportAllCoursesBtn,
   body.view-only #exportCsvBtn,
   body.view-only .bulk-action-bar,
   body.view-only .addrow-bar{ display:none !important; }
@@ -1032,6 +1033,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
   <button class="btn primary" id="addRowBtn">+ Add row</button>
   <button class="btn" id="manageLists">⚙ Manage Lists</button>
   <button class="btn" id="exportCsvBtn">Export Excel</button>
+  <button class="btn" id="exportAllCoursesBtn" title="Download every course once, with all its sections listed against it">Export All Courses &amp; Sections</button>
 </div>
 
 
@@ -5508,6 +5510,119 @@ document.getElementById('exportCsvBtn').addEventListener('click', ()=>{
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob);
   a.download = 'ee-faculty-load-'+new Date().toISOString().slice(0,10)+'.xls';
+  a.click();
+});
+
+// ─── EXPORT: ALL COURSES & SECTIONS ──────────────────────────────────────────
+// Each course appears ONCE (code, name, credits merged down its rows); every
+// section of that course is listed against it with its status and faculty.
+// Courses are grouped under their category/tab headings.
+document.getElementById('exportAllCoursesBtn').addEventListener('click', ()=>{
+  const clean = v => (v===undefined||v===null) ? '' : String(v).trim();
+  const fmFor = n => (typeof displayFmName==='function') ? displayFmName(n||'') : (n||'');
+  ensureProgramsList();
+
+  const headers = ['S.No','Course Code','Course Name','Cr Hrs','No. of Sections','Section','Status','Faculty Member','Rank'];
+  const colWidths = [45,100,280,55,85,150,120,200,150];
+  const NC = headers.length;
+
+  const thStyle = 'background:#16243B;color:#ffffff;font-weight:700;font-size:11px;text-transform:uppercase;letter-spacing:.03em;padding:7px 8px;border:1px solid #16243B;text-align:center;vertical-align:middle;';
+  const tdBase  = 'padding:6px 8px;border:1px solid #C8CFEA;font-size:12px;vertical-align:middle;';
+  const tdText  = tdBase + 'text-align:left;';
+  const tdNum   = tdBase + 'text-align:center;';
+  const catStyle= 'background:#EAE3FB;color:#4D2CB5;font-weight:700;font-size:11.5px;text-transform:uppercase;letter-spacing:.05em;padding:6px 8px;border:1px solid #C8CFEA;';
+  const statusStyle = st => st==='Assigned' ? 'color:#1B6B3A;font-weight:700;' : st==='Open' ? 'color:#B3261E;font-weight:700;' : 'color:#8A6100;font-weight:700;';
+
+  // Build one record per course
+  const recs = lists.courses.map(c=>{
+    const code = clean(c.code);
+    const sec  = resolveOtherDeptSections(c);
+    const rowsForCourse = data.filter(r => code ? clean(r.code)===code : clean(r.course)===clean(c.name));
+    const secRow = {};
+    rowsForCourse.forEach(r=>['s1','s2','s3'].forEach(f=>{ const v=clean(r[f]); if(v) secRow[v]=r; }));
+    const manual = {};
+    getEffectiveManualMarks(code || clean(c.name)).forEach(m=>{ manual[m.sec||''] = m; });
+
+    let lines = sec.items.map(it=>{
+      const r = secRow[it.name], m = manual[it.name];
+      if(it.taken || r) return {sec:it.name, status:'Assigned', fm:fmFor((r&&r.name)||it.fm), rank:r?clean(r.rank):''};
+      if(m)             return {sec:it.name, status:'Marked assigned', fm:m.fm||'', rank:''};
+      return {sec:it.name, status:'Open', fm:'', rank:''};
+    });
+    if(!lines.length){
+      lines = rowsForCourse.length
+        ? rowsForCourse.map(r=>({sec:['s1','s2','s3'].map(f=>clean(r[f])).filter(Boolean).join(' / '), status:'Assigned', fm:fmFor(r.name), rank:clean(r.rank)}))
+        : [{sec:'', status:'No sections defined', fm:'', rank:''}];
+    }
+    const prog = courseCodeProgram(c.code);
+    return {c, code, lines, prog};
+  });
+
+  // Courses in the load table that are missing from the master list
+  const known = new Set(lists.courses.map(c=>clean(c.code)||clean(c.name)));
+  const extra = {};
+  data.forEach(r=>{
+    const key = clean(r.code)||clean(r.course);
+    if(!key || known.has(key)) return;
+    (extra[key] = extra[key] || {c:{code:clean(r.code), name:clean(r.course), cr:r.cr}, code:clean(r.code), lines:[], prog:'__notinlist'}).lines.push(
+      {sec:['s1','s2','s3'].map(f=>clean(r[f])).filter(Boolean).join(' / '), status:'Assigned', fm:fmFor(r.name), rank:clean(r.rank)});
+  });
+  Object.values(extra).forEach(x=>recs.push(x));
+
+  // Group by category, in the order of the app's tabs
+  const order = (lists.programs||[]).map(p=>p.key);
+  const labelOf = key => key==='__notinlist' ? 'Not in course list' : (((lists.programs||[]).find(p=>p.key===key)||{}).label || (key==='other'?'Other':key));
+  const groups = {};
+  recs.forEach(r=>{ (groups[r.prog] = groups[r.prog] || []).push(r); });
+  const keys = Object.keys(groups).sort((a,b)=>{
+    const ia = order.indexOf(a), ib = order.indexOf(b);
+    return (ia<0?999:ia) - (ib<0?999:ib);
+  });
+
+  let body = '', n = 0, totalSecs = 0, openSecs = 0;
+  keys.forEach(k=>{
+    body += `<tr><td colspan="${NC}" style="${catStyle}">${escHtml(labelOf(k))}</td></tr>`;
+    groups[k].sort((a,b)=>clean(a.c.code).localeCompare(clean(b.c.code))).forEach(rec=>{
+      n++;
+      const band = n % 2 === 1 ? '#FFFFFF' : '#F4F6F8';
+      const span = rec.lines.length;
+      rec.lines.forEach((ln, i)=>{
+        totalSecs += ln.sec ? 1 : 0; if(ln.status==='Open') openSecs++;
+        body += '<tr>';
+        if(i===0){
+          body += `<td style="${tdNum}background:${band};font-weight:700;" rowspan="${span}">${n}</td>`;
+          body += `<td style="${tdText}background:${band};font-weight:700;" rowspan="${span}">${escHtml(clean(rec.c.code))}</td>`;
+          body += `<td style="${tdText}background:${band};font-weight:700;" rowspan="${span}">${escHtml(clean(rec.c.name))}</td>`;
+          body += `<td style="${tdNum}background:${band};" rowspan="${span}">${escHtml(clean(rec.c.cr))}</td>`;
+          body += `<td style="${tdNum}background:${band};font-weight:700;color:#4D2CB5;" rowspan="${span}">${rec.lines.filter(l=>l.status!=='No sections defined').length}</td>`;
+        }
+        body += `<td style="${tdText}background:${band};">${escHtml(ln.sec)}</td>`;
+        body += `<td style="${tdNum}background:${band};${statusStyle(ln.status)}">${escHtml(ln.status)}</td>`;
+        body += `<td style="${tdText}background:${band};">${escHtml(ln.fm)}</td>`;
+        body += `<td style="${tdText}background:${band};">${escHtml(ln.rank)}</td>`;
+        body += '</tr>';
+      });
+    });
+  });
+
+  const colgroup = colWidths.map(w=>`<col style="width:${w}px;">`).join('');
+  const headHtml = headers.map(h=>`<th style="${thStyle}">${escHtml(h)}</th>`).join('');
+  const html = `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">
+<head><meta charset="UTF-8">
+<!--[if gte mso 9]><xml><x:ExcelWorkbook><x:ExcelWorksheets><x:ExcelWorksheet><x:Name>Courses &amp; Sections</x:Name>
+<x:WorksheetOptions><x:DisplayGridlines/><x:Panes><x:Pane><x:Number>3</x:Number><x:ActiveRow>1</x:ActiveRow></x:Pane></x:Panes><x:FreezePanes/><x:FrozenNoSplit/></x:WorksheetOptions>
+</x:ExcelWorksheet></x:ExcelWorksheets></x:ExcelWorkbook></xml><![endif]-->
+<style>table{border-collapse:collapse;font-family:Calibri,Arial,sans-serif;}caption{text-align:left;font-size:15px;font-weight:700;color:#16243B;padding:0 0 6px 2px;}</style></head>
+<body><table>
+<caption>Courses &amp; Sections — ${escHtml(SEM.label)} &nbsp;·&nbsp; ${n} courses &nbsp;·&nbsp; ${totalSecs} sections (${openSecs} open) &nbsp;·&nbsp; Generated ${new Date().toLocaleDateString()}</caption>
+<colgroup>${colgroup}</colgroup>
+<thead><tr>${headHtml}</tr></thead>
+<tbody>${body}</tbody></table></body></html>`;
+
+  const blob = new Blob(['\ufeff'+html], {type:'application/vnd.ms-excel'});
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'courses-sections-'+new Date().toISOString().slice(0,10)+'.xls';
   a.click();
 });
 
