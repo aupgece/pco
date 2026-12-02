@@ -902,7 +902,17 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
   .ma-secs label{ display:flex; align-items:center; gap:8px; font-size:13px; cursor:pointer; }
   .ma-selall{ font-size:11px; color:var(--teal-deep); cursor:pointer; background:none; border:none; padding:0; margin-left:8px; text-decoration:underline; font-family:inherit; }
   .ma-err{ font-size:12px; color:var(--red); min-height:16px; margin-top:6px; }
-  .ma-actions{ display:flex; gap:8px; margin-top:12px; }
+  .ma-actions{ display:flex; gap:8px; margin-top:12px; flex-wrap:wrap; }
+  .ma-modal select{ width:100%; padding:9px 12px; border:1px solid var(--line); border-radius:8px; font-family:inherit; font-size:13.5px; color:var(--ink); background:#fff; }
+  .ma-modal select:focus{ border-color:var(--teal); outline:none; box-shadow:0 0 0 2px rgba(108,63,235,.15); }
+  .ma-or{ font-size:11px; color:var(--muted); text-align:center; margin:12px 0 0; }
+  .fmd-assign-btn{ background:none; border:1px solid var(--teal); color:var(--teal-deep); border-radius:6px; font:600 11.5px 'IBM Plex Sans',sans-serif; padding:4px 10px; cursor:pointer; white-space:nowrap; }
+  .fmd-assign-btn:hover{ background:var(--teal); color:#fff; }
+  .fmd-assign-btn[disabled]{ opacity:.45; cursor:default; background:none; color:var(--muted); border-color:var(--line); }
+  .odf-pill.marked{ background:#EAF8F1; border-color:#8FD0BC; color:#14573F; }
+  .fmd-unmark{ background:none; border:none; cursor:pointer; color:inherit; opacity:.6; font-size:12px; padding:0 0 0 4px; }
+  .fmd-unmark:hover{ opacity:1; color:var(--red); }
+  .fmd-status{ margin-top:6px; display:flex; flex-wrap:wrap; gap:4px; }
   /* Read-only table state */
   body.view-only td input,
   body.view-only td textarea,
@@ -1390,6 +1400,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
               <th style="text-align:left;">Course Name</th>
               <th style="text-align:left;">Department</th>
               <th style="text-align:left;">Sections</th>
+              <th id="odfActionsTh" style="display:none;"></th>
             </tr>
           </thead>
           <tbody id="odfBody"></tbody>
@@ -1662,6 +1673,25 @@ BEET-F-24-A"></textarea>
       <button class="btn primary" id="maSave" type="button">Mark as assigned</button>
       <button class="btn" id="maCancel" type="button">Cancel</button>
     </div>
+  </div>
+</div>
+
+<!-- Assign a cross-department course to an FM (or just mark it assigned) -->
+<div class="admin-modal-overlay" id="fmdAssignOverlay">
+  <div class="ma-modal">
+    <h3>Assign course to FM</h3>
+    <div class="ma-course" id="fmdaCourse"></div>
+    <div id="fmdaSecWrap"></div>
+    <label class="ma-label" for="fmdaFm">Faculty member <span>(Assign: pick from the list — cross-dept can type any name · Mark: any name, optional)</span></label>
+    <input type="text" id="fmdaFm" list="fmdaFmList" placeholder="Select or type faculty name" autocomplete="off">
+    <datalist id="fmdaFmList"></datalist>
+    <div class="ma-err" id="fmdaErr"></div>
+    <div class="ma-actions">
+      <button class="btn primary" id="fmdaAssign" type="button" title="Adds the course to this FM in Course Load (counts toward contact hours)">Assign to FM</button>
+      <button class="btn" id="fmdaMark" type="button" title="Only records it as assigned (name optional). Adds no row to Course Load.">Mark as assigned</button>
+      <button class="btn" id="fmdaCancel" type="button">Cancel</button>
+    </div>
+    <div class="ma-or"><b>Assign</b> adds the course to the FM's load · <b>Mark</b> only closes it off, no hours counted</div>
   </div>
 </div>
 
@@ -4679,8 +4709,21 @@ function fmdSecInfo(e){
     const fm = (r.name||'').trim();
     ['s1','s2','s3'].forEach(f=>{ const v = (r[f]||'').trim(); if(v && fm) secToFm[v] = fm; });
   });
-  const items = (e.classes||[]).map(n => ({name:n, taken: taken.has(n), fm: secToFm[n] || ''}));
-  return {items, count: items.length || Number(e.sectionCount) || 0, takenCount: items.filter(i=>i.taken).length};
+  // Manually "marked as assigned" classes (no Course Load row)
+  const marks = code ? getEffectiveManualMarks(code) : [];
+  const markBySec = {};
+  marks.forEach(m=>{ if(m.sec) markBySec[m.sec] = m; });
+  const items = (e.classes||[]).map(n => {
+    const m = markBySec[n];
+    return {name:n, taken: taken.has(n), fm: secToFm[n] || '', marked: !taken.has(n) && !!m, markId: m ? m.id : '', markFm: m ? (m.fm||'') : ''};
+  });
+  let takenCount = items.filter(i=>i.taken || i.marked).length;
+  let count = items.length || Number(e.sectionCount) || 0;
+  if(!items.length && count){
+    const rowsFor = code ? data.filter(r=>(r.code||'').trim()===code).length : 0;
+    takenCount = Math.min(count, rowsFor + (code ? manualCountFor(code) : 0));
+  }
+  return {items, count, takenCount, openCount: Math.max(0, count - takenCount)};
 }
 
 function renderFmDemand(){
@@ -4724,9 +4767,11 @@ function renderFmDemand(){
     body.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">${all.length ? 'No courses match your search' : 'No courses yet — use “Upload Excel” to add the demand sheet.'}</td></tr>`;
     return;
   }
-  const pills = (sec)=> sec.items.length
+  const pills = (sec, adm)=> sec.items.length
     ? sec.items.map(i=> i.taken
         ? `<span class="odf-pill taken">${escHtml(i.name)}${i.fm ? ' — '+escHtml(i.fm) : ''}</span>`
+        : i.marked
+        ? `<span class="odf-pill marked" title="Marked as assigned (no Course Load row)">${escHtml(i.name)} — ${escHtml(i.markFm || 'marked')}${adm ? `<button type="button" class="fmd-unmark" data-mark-id="${escAttr(i.markId)}" title="Undo mark">✕</button>` : ''}</span>`
         : `<span class="odf-pill open">${escHtml(i.name)}</span>`).join('')
     : '—';
   const hasCr = v => v!==undefined && v!=='' && v!==null;
@@ -4748,12 +4793,14 @@ function renderFmDemand(){
       nameHtml  = inp('name', e.name||'', 'style="width:100%;min-width:170px;" placeholder="Course name"');
       deptHtml  = `<input type="text" class="fmd-edit" data-field="dept" data-id="${id}" list="fmdDeptList" value="${escAttr(g.dept)}" placeholder="Unspecified" style="width:100%;min-width:130px;">`;
       crHtml    = `<input type="number" step="0.5" min="0" class="fmd-edit" data-field="cr" data-id="${id}" value="${hasCr(e.cr)?escAttr(String(e.cr)):''}" style="width:62px;">`;
-      classesHtml = inp('names', (e.classes||[]).join(', '), 'placeholder="Comma-separated class names" style="width:100%;min-width:200px;"');
-      actionsHtml = `<td><button type="button" class="list-item-del fmd-del" data-id="${id}" title="Remove this entry">✕</button></td>`;
+      classesHtml = inp('names', (e.classes||[]).join(', '), 'placeholder="Comma-separated class names" style="width:100%;min-width:200px;"')
+        + (g.sec.items.length ? `<div class="fmd-status">${pills(g.sec, true)}</div>` : '');
+      const _done = g.sec.count > 0 && g.sec.openCount <= 0;
+      actionsHtml = `<td style="white-space:nowrap;"><button type="button" class="fmd-assign-btn" data-id="${id}" ${_done ? 'disabled title="All sections already assigned"' : 'title="Assign to an FM or mark as assigned"'}>${_done ? '✓ Assigned' : 'Assign'}</button> <button type="button" class="list-item-del fmd-del" data-id="${id}" title="Remove this entry">✕</button></td>`;
     } else {
       codeHtml = escHtml(e.code||'—'); nameHtml = escHtml(e.name||'—'); deptHtml = escHtml(dName);
       crHtml = hasCr(e.cr) ? escHtml(String(e.cr)) : '—';
-      classesHtml = pills(g.sec);
+      classesHtml = pills(g.sec, false);
     }
     return groupHeader + `<tr>
       <td>${codeHtml}</td>
@@ -4831,6 +4878,141 @@ document.getElementById('fmdAddBtn')?.addEventListener('click', ()=>{
   res.textContent = 'Added.'; res.className = 'bulk-result';
   ['fmdAddCode','fmdAddName','fmdAddDept','fmdAddCr','fmdAddClasses'].forEach(id=>{ document.getElementById(id).value=''; });
   fmdAfterChange();
+});
+
+
+// ── Admin: assign a cross-department course to an FM, or just mark it assigned ──
+// "Assign to FM"   → adds real Course Load row(s) for the FM (code, name, cr, sections),
+//                    so the hours count in the FM's load.
+// "Mark as assigned" → manual mark only (lists.manualSections), optional free-text name,
+//                    no Course Load row and no hours.
+let fmdaState = null;   // {code, name, cr, names|null, remaining}
+function fmdaOpen(id){
+  if(!isAdmin) return;
+  const e = fmdFind(id); if(!e) return;
+  const code = (e.code||'').trim();
+  if(!code){ alert('Add a course code to this entry first.'); return; }
+  fmdEnsureCourse(e);
+  const sec = fmdSecInfo(e);
+  fmdaOpenCommon({code, name:e.name||'', cr:e.cr, dept:e.dept||'', deptLabel:'demanded by', sec, anyName:false});
+}
+function fmdaOpenCommon(o){
+  const code = o.code, sec = o.sec;
+  const openNames = sec.items.filter(i=>!i.taken && !i.marked).map(i=>i.name);
+  fmdaState = { code, name: o.name, cr: o.cr, anyName: !!o.anyName, names: sec.items.length ? openNames : null, remaining: sec.openCount || 1 };
+  if(fmdaState.names && !fmdaState.names.length){ fmdaState = null; return; }
+  document.getElementById('fmdaCourse').innerHTML = '<strong>'+escHtml(code)+'</strong> — '+escHtml(o.name)+(o.dept ? ' <span style="color:var(--muted)">('+escHtml(o.deptLabel)+' '+escHtml(o.dept)+')</span>' : '');
+  const wrap = document.getElementById('fmdaSecWrap');
+  if(fmdaState.names){
+    wrap.innerHTML = '<label class="ma-label" style="margin-top:0;">Class(es) / section(s) <button type="button" class="ma-selall" id="fmdaSelAll">select all</button></label>'
+      + '<div class="ma-secs">' + fmdaState.names.map(n=>`<label><input type="checkbox" class="fmda-cb" value="${escAttr(n)}"${fmdaState.names.length===1?' checked':''}> ${escHtml(n)}</label>`).join('') + '</div>';
+    document.getElementById('fmdaSelAll').addEventListener('click', ()=>{
+      const cbs = wrap.querySelectorAll('.fmda-cb'); const all = Array.from(cbs).every(c=>c.checked);
+      cbs.forEach(c=>c.checked = !all);
+    });
+  } else {
+    wrap.innerHTML = `<label class="ma-label" style="margin-top:0;" for="fmdaCount">How many sections? <span>(${fmdaState.remaining} open)</span></label>`
+      + `<input type="number" id="fmdaCount" min="1" max="${fmdaState.remaining}" value="1">`;
+  }
+  document.getElementById('fmdaFmList').innerHTML = (lists.fms||[]).map(f=>`<option value="${escAttr(f.name)}"></option>`).join('');
+  document.getElementById('fmdaFm').value = '';
+  document.getElementById('fmdaErr').textContent = '';
+  document.getElementById('fmdAssignOverlay').classList.add('open');
+}
+function fmdaClose(){ document.getElementById('fmdAssignOverlay').classList.remove('open'); fmdaState = null; }
+function fmdaPicked(){
+  const err = document.getElementById('fmdaErr');
+  if(fmdaState.names){
+    const picked = Array.from(document.querySelectorAll('#fmdaSecWrap .fmda-cb:checked')).map(c=>c.value);
+    if(!picked.length){ err.textContent = 'Tick at least one class.'; return null; }
+    return {secs: picked, n: picked.length};
+  }
+  let n = parseInt(document.getElementById('fmdaCount').value, 10);
+  if(!n || n < 1){ err.textContent = 'Enter how many sections (1 or more).'; return null; }
+  return {secs: [], n: Math.min(n, fmdaState.remaining)};
+}
+function fmdaAssign(){
+  if(!isAdmin || !fmdaState) return;
+  const err = document.getElementById('fmdaErr');
+  const fmName = document.getElementById('fmdaFm').value.trim();
+  let fm = (lists.fms||[]).find(f=>f.name===fmName);
+  if(!fm && fmdaState.anyName && fmName) fm = {name: fmName, rank: ''};   // cross-dept FM from another department
+  if(!fm){ err.textContent = fmdaState.anyName ? 'Enter the faculty name (or use “Mark as assigned”).' : 'Pick a faculty member from the list (or use “Mark as assigned”).'; return; }
+  const pk = fmdaPicked(); if(!pk) return;
+  const mkRow = ()=>{
+    // reuse the FM's blank row if there is one, else add a new row
+    let row = data.find(r=>(r.name||'').trim()===fm.name && !(r.code||'').trim() && !(r.course||'').trim());
+    if(!row){
+      row = { id: nextId++, sno:0, name: fm.name, rank: fm.rank||'', code:'', course:'', cr:'', s1:'', s2:'', s3:'', contact:0, notes:'', flag:false };
+      data.push(row);
+    }
+    row.code = fmdaState.code; row.course = fmdaState.name;
+    row.cr = (fmdaState.cr===undefined || fmdaState.cr===null) ? '' : fmdaState.cr;
+    return row;
+  };
+  if(pk.secs.length){
+    for(let i=0;i<pk.secs.length;i+=3){
+      const row = mkRow();
+      pk.secs.slice(i,i+3).forEach((sname,j)=>{ row['s'+(j+1)] = sname; });
+      syncHrs(row);
+    }
+  } else {
+    for(let i=0;i<pk.n;i++){ const row = mkRow(); syncHrs(row); }
+  }
+  recomputeSnos();
+  fmdaClose();
+  scheduleSave(true);
+  renderAll();
+}
+function fmdaMark(){
+  if(!isAdmin || !fmdaState) return;
+  const fm = document.getElementById('fmdaFm').value.trim();
+  const pk = fmdaPicked(); if(!pk) return;
+  const marks = ensureManualSections();
+  if(pk.secs.length){
+    pk.secs.forEach(sname=>{
+      const ex = marks.find(m=>m.key===fmdaState.code && m.sec===sname);
+      if(ex){ if(fm) ex.fm = fm; }
+      else marks.push({ id:newManualId(), key:fmdaState.code, sec:sname, fm, n:1 });
+    });
+  } else {
+    marks.push({ id:newManualId(), key:fmdaState.code, sec:'', fm, n:pk.n });
+  }
+  fmdaClose();
+  scheduleSave(true);
+  renderAll();
+}
+document.getElementById('fmdaAssign').addEventListener('click', fmdaAssign);
+document.getElementById('fmdaMark').addEventListener('click', fmdaMark);
+document.getElementById('fmdaCancel').addEventListener('click', fmdaClose);
+document.getElementById('fmdAssignOverlay').addEventListener('click', ev=>{ if(ev.target.id==='fmdAssignOverlay') fmdaClose(); });
+document.getElementById('fmdaFm').addEventListener('keydown', ev=>{ if(ev.key==='Escape') fmdaClose(); });
+document.getElementById('odfBody')?.addEventListener('click', (ev)=>{
+  if(!isAdmin) return;
+  const ab = ev.target.closest('.fmd-assign-btn');
+  if(ab && !ab.disabled){
+    const code = ab.getAttribute('data-odf-code');
+    const c = lists.courses.find(x => (x.code||'').trim() === code);
+    if(!c) return;
+    fmdaOpenCommon({code, name:c.name||'', cr:c.cr, dept:effectiveDept(c)||'', deptLabel:'taught by', sec:resolveOtherDeptSections(c), anyName:true});
+    return;
+  }
+  const ub = ev.target.closest('.fmd-unmark');
+  if(ub){
+    const marks = ensureManualSections();
+    const i = marks.findIndex(m=>m.id===ub.getAttribute('data-mark-id'));
+    if(i>=0){ marks.splice(i,1); scheduleSave(true); renderAll(); }
+  }
+});
+document.getElementById('fmdBody')?.addEventListener('click', (ev)=>{
+  const ab = ev.target.closest('.fmd-assign-btn');
+  if(ab && !ab.disabled){ fmdaOpen(ab.getAttribute('data-id')); return; }
+  const ub = ev.target.closest('.fmd-unmark');
+  if(ub && isAdmin){
+    const marks = ensureManualSections();
+    const i = marks.findIndex(m=>m.id===ub.getAttribute('data-mark-id'));
+    if(i>=0){ marks.splice(i,1); scheduleSave(true); renderAll(); }
+  }
 });
 
 document.getElementById('fmdSearch')?.addEventListener('input', renderFmDemand);
@@ -4916,6 +5098,26 @@ function renderAll(){
 // official named list (lists.courseSections) > plain totalSections count.
 // Marks each section taken/open against the live FM-assignment rows.
 function resolveOtherDeptSections(c){
+  const r = resolveOtherDeptSectionsBase(c);
+  const code = (c.code||'').trim();
+  const marks = code ? ensureManualSections().filter(m => (m.key||'') === code) : [];
+  if(!marks.length) return r;
+  const bySec = {};
+  marks.forEach(m=>{ if(m.sec) bySec[m.sec] = m; });
+  r.items.forEach(i=>{
+    const m = bySec[i.name];
+    i.marked = !i.taken && !!m; i.markId = i.marked ? m.id : ''; i.markFm = i.marked ? (m.fm||'') : '';
+  });
+  if(r.items.length){
+    r.takenCount = r.items.filter(i=>i.taken || i.marked).length;
+  } else {
+    const n = marks.filter(m=>!m.sec).reduce((a,m)=>a+(Number(m.n)||1),0);
+    r.takenCount = Math.min(r.count, r.takenCount + n);
+  }
+  r.openCount = Math.max(0, r.count - r.takenCount);
+  return r;
+}
+function resolveOtherDeptSectionsBase(c){
   const code = (c.code||'').trim();
   const taken = getTakenSectionsForCourse(code);
   // Map each taken section value to the faculty name assigned to it.
@@ -5009,8 +5211,9 @@ function renderOtherDeptFms(){
     </div>`).join('');
 
   const body = document.getElementById('odfBody');
+  const _oat = document.getElementById('odfActionsTh'); if(_oat) _oat.style.display = isAdmin ? '' : 'none';
   if(!matches.length){
-    body.innerHTML = '<tr><td colspan="4" style="text-align:center;color:var(--muted);padding:20px;">No matching courses found</td></tr>';
+    body.innerHTML = `<tr><td colspan="${isAdmin?5:4}" style="text-align:center;color:var(--muted);padding:20px;">No matching courses found</td></tr>`;
     return;
   }
   body.innerHTML = bySections
@@ -5021,6 +5224,9 @@ function renderOtherDeptFms(){
         ? sec.items.map(i=>{
             if(i.taken){
               return `<span class="odf-pill taken">${escHtml(i.name)}${i.fm ? ' — '+escHtml(i.fm) : ''}</span>`;
+            }
+            if(i.marked){
+              return `<span class="odf-pill marked" title="Marked as assigned (no Course Load row)">${escHtml(i.name)} — ${escHtml(i.markFm || 'marked')}${isAdmin ? `<button type="button" class="fmd-unmark" data-mark-id="${escAttr(i.markId)}" title="Undo mark">✕</button>` : ''}</span>`;
             }
             if(i.suggestedFm){
               return `<span class="odf-pill suggested" title="FM per the current timetable — not yet added to Course Loading's own records">${escHtml(i.name)} — ${escHtml(i.suggestedFm)} (timetable)</span>`;
@@ -5034,6 +5240,7 @@ function renderOtherDeptFms(){
         <td>${escHtml(c.name||'—')}</td>
         <td>${escHtml(effectiveDept(c)||'Unspecified')}</td>
         <td>${secHtml}</td>
+        ${isAdmin ? (()=>{ const done = sec.count>0 && sec.takenCount>=sec.count; return `<td style="white-space:nowrap;"><button type="button" class="fmd-assign-btn" data-odf-code="${escAttr((c.code||'').trim())}" ${done ? 'disabled title="All sections already assigned"' : 'title="Assign to an FM or mark as assigned"'}>${done ? '✓ Assigned' : 'Assign'}</button></td>`; })() : ''}
       </tr>`;
     }).join('');
 }
@@ -5054,6 +5261,7 @@ function getOdfExportData(){
 }
 function odfSecStatus(i){
   if(i.taken) return {label:'Confirmed', fm:i.fm||''};
+  if(i.marked) return {label:'Marked assigned', fm:i.markFm||''};
   if(i.suggestedFm) return {label:'From timetable', fm:i.suggestedFm};
   return {label:'Open', fm:''};
 }
@@ -5079,6 +5287,7 @@ function printOtherDeptLoad(){
       const pills = sec.items.length ? sec.items.map(i=>{
         const st = odfSecStatus(i);
         if(st.label==='Confirmed') return `<span class="pill taken">${escHtml(i.name)}${st.fm?' — '+escHtml(st.fm):''}</span>`;
+        if(st.label==='Marked assigned') return `<span class="pill taken">${escHtml(i.name)}${st.fm?' — '+escHtml(st.fm):' — marked assigned'}</span>`;
         if(st.label==='From timetable') return `<span class="pill suggested">${escHtml(i.name)} — ${escHtml(st.fm)} (timetable)</span>`;
         return `<span class="pill open">${escHtml(i.name)} — open</span>`;
       }).join('') : '—';
@@ -5131,6 +5340,7 @@ async function exportOtherDeptExcel(){
   const sCode  = {font:{name:'Consolas', sz:10}, alignment:{vertical:'center'}, border};
   const statusFill = {
     'Confirmed':      {fill:{fgColor:{rgb:'E9F2FF'}}, font:{color:{rgb:'16243B'}}},
+    'Marked assigned':{fill:{fgColor:{rgb:'EAF8F1'}}, font:{color:{rgb:'14573F'}}},
     'From timetable': {fill:{fgColor:{rgb:'FFF6E5'}}, font:{color:{rgb:'946200'}, italic:true}},
     'Open':           {fill:{fgColor:{rgb:'D1FAE5'}}, font:{color:{rgb:'047857'}, bold:true}}
   };
