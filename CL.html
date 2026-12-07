@@ -3046,7 +3046,8 @@ function sectionOptions(selectedVal, courseCode, rowId, field){
 
 // ─── DETAIL RENDER ────────────────────────────────────────────────────────────
 // ─── AUTO TOTAL HOURS ─────────────────────────────────────────────────────────
-// Lab courses (code ends in "L", e.g. CE110L, EE101L) run 3 contact hours
+// Any 1-credit course (e.g. a lab) runs 3 contact hours per section, and lab
+// courses (code ends in "L", e.g. CE110L, EE101L) also run 3 contact hours
 // per section regardless of credit weight (a 1-credit lab is still a
 // 3-hour weekly session). Lecture/other courses run contact hours equal
 // to their credit value. This mirrors standard engineering-program
@@ -3095,7 +3096,8 @@ function calcHrs(r){
   const cr = Number(r.cr);
   if(!cr) return 0;
   const secs = [r.s1, r.s2, r.s3].filter(s => s && s.trim()).length;
-  const perSectionHrs = isLabCourse(r) ? 3 : cr;
+  // Any 1-credit course (e.g. a lab) = 3 contact hrs per section; lab-coded courses keep 3 too.
+  const perSectionHrs = (cr === 1 || isLabCourse(r)) ? 3 : cr;
   return perSectionHrs * Math.max(secs, 1);
 }
 function syncHrs(row){
