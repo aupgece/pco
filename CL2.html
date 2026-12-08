@@ -3323,9 +3323,17 @@ function onCellEdit(e){
 }
 
 // ─── SUMMARY ─────────────────────────────────────────────────────────────────
+// Faculty summary shows only faculty who are in the Manage list (Faculty Members) –
+// this department's faculty. Anyone else (e.g. other-department FMs assigned via
+// Cross-Dept Load) stays in Course Load but is not shown in the summary.
+function isListedFm(name){
+  const n = String(name||'').trim();
+  return (lists.fms||[]).some(f => String(f.name||'').trim() === n);
+}
 function computeSummary(){
   const groups = {};
   data.forEach(r=>{
+    if(!isListedFm(r.name)) return;
     // Use sno + name as key to deduplicate same FM
     const key = String(r.sno) + '||' + (r.name||'');
     if(!groups[key]) groups[key] = { sno:r.sno, name:r.name, rank:r.rank, total:0, rows:[] };
@@ -3712,7 +3720,7 @@ function buildFacultyView(prefix){
   // Include all rows where the assigned faculty belongs to this department (name prefix),
   // regardless of whether the course code is CSE or CE. A CE faculty teaching an CSE course
   // (or any course) still shows up in CE loading.
-  const filteredData = data.filter(r => isFmOfProgram(r.name, prefix));
+  const filteredData = data.filter(r => isFmOfProgram(r.name, prefix) && isListedFm(r.name));
   const groups = {};
   filteredData.forEach(r=>{
     const key = String(r.sno)+'||'+(r.name||'');
