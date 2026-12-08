@@ -3326,9 +3326,22 @@ function onCellEdit(e){
 // Faculty summary shows only faculty who are in the Manage list (Faculty Members) –
 // this department's faculty. Anyone else (e.g. other-department FMs assigned via
 // Cross-Dept Load) stays in Course Load but is not shown in the summary.
+// Forgiving key for comparing faculty names: ignores case, extra/hidden
+// spaces (NBSP, zero-width), and different dash characters, so "CSE- Alina
+// Marium" and "cse -  Alina\u00A0Marium" count as the same person.
+function normFmName(name){
+  return String(name||'')
+    .replace(/[\u200B-\u200D\uFEFF]/g,'')
+    .replace(/[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g,' ')
+    .replace(/[\u2010-\u2015\u2212]/g,'-')
+    .replace(/\s*-\s*/,'-')
+    .replace(/\s+/g,' ')
+    .trim()
+    .toLowerCase();
+}
 function isListedFm(name){
-  const n = String(name||'').trim();
-  return (lists.fms||[]).some(f => String(f.name||'').trim() === n);
+  const n = normFmName(name);
+  return (lists.fms||[]).some(f => normFmName(f.name) === n);
 }
 function computeSummary(){
   const groups = {};
@@ -4072,8 +4085,9 @@ function renderStatCards(){
   // `.name`; data rows store the course name in `.course` and the faculty
   // member's name in `.name` — these are NOT the same field, so they need
   // separate key functions rather than one shared fallback chain.
-  const courseListKey = c => (c.code||'').trim() || (c.name||'').trim();
-  const dataRowCourseKey = r => (r.code||'').trim() || (r.course||'').trim();
+  const normKey = v => String(v||'').replace(/\s+/g,'').toUpperCase();
+  const courseListKey = c => normKey(c.code) || normKey(c.name);
+  const dataRowCourseKey = r => normKey(r.code) || normKey(r.course);
 
   // Total/Unassigned cards only count CSE-code courses, plus courses living
   // in the "FMs Demand by Other Depts" tab (those represent teaching demand
@@ -4113,19 +4127,19 @@ function renderStatCards(){
     const sectionFilled = [r.s1,r.s2,r.s3].some(v=>v!==undefined && v!==null && String(v).trim()!=='');
     return !!(courseFilled || sectionFilled);
   };
-  const assignedFmNames = new Set(data.filter(rowHasCourseOrSection).map(r=>(r.name||'').trim()).filter(Boolean));
+  const assignedFmNames = new Set(data.filter(rowHasCourseOrSection).map(r=>normFmName(r.name)).filter(Boolean));
   const teachingFms = lists.fms.filter(f=>isTeachingDesignation(f.rank));
-  const fmAssignedCount = teachingFms.filter(f=>assignedFmNames.has((f.name||'').trim())).length;
-  const fmNotAssignedList = teachingFms.filter(f=>!assignedFmNames.has((f.name||'').trim()));
+  const fmAssignedCount = teachingFms.filter(f=>assignedFmNames.has(normFmName(f.name))).length;
+  const fmNotAssignedList = teachingFms.filter(f=>!assignedFmNames.has(normFmName(f.name)));
   const fmNotAssignedCount = fmNotAssignedList.length;
 
   // Lab Engineers assigned / not assigned — separate from FM counts above.
   // "Assigned" here specifically means assigned to a LAB (course code ends
   // in "L"), not just any course.
-  const assignedLabNames = new Set(data.filter(r=>isLabCourse(r)).map(r=>(r.name||'').trim()).filter(Boolean));
+  const assignedLabNames = new Set(data.filter(r=>isLabCourse(r)).map(r=>normFmName(r.name)).filter(Boolean));
   const labEngineers = lists.fms.filter(f=>isLabEngineerDesignation(f.rank));
-  const labEngAssignedList = labEngineers.filter(f=>assignedLabNames.has((f.name||'').trim()));
-  const labEngNotAssignedList = labEngineers.filter(f=>!assignedLabNames.has((f.name||'').trim()));
+  const labEngAssignedList = labEngineers.filter(f=>assignedLabNames.has(normFmName(f.name)));
+  const labEngNotAssignedList = labEngineers.filter(f=>!assignedLabNames.has(normFmName(f.name)));
   const labEngAssignedCount = labEngAssignedList.length;
   const labEngNotAssignedCount = labEngNotAssignedList.length;
 
@@ -4162,8 +4176,8 @@ function renderStatCards(){
   const ceFms = lists.fms.filter(f=>fmNameProgram(f.name)==='CE');
   const eeTotalFm = eeFms.length;
   const ceTotalFm = ceFms.length;
-  const eeFmNotAssignedList = eeFms.filter(f=>!assignedFmNames.has((f.name||'').trim()));
-  const ceFmNotAssignedList = ceFms.filter(f=>!assignedFmNames.has((f.name||'').trim()));
+  const eeFmNotAssignedList = eeFms.filter(f=>!assignedFmNames.has(normFmName(f.name)));
+  const ceFmNotAssignedList = ceFms.filter(f=>!assignedFmNames.has(normFmName(f.name)));
   const eeFmAssigned = eeTotalFm - eeFmNotAssignedList.length;
   const ceFmAssigned = ceTotalFm - ceFmNotAssignedList.length;
   const eeFmNotAssigned = eeFmNotAssignedList.length;
