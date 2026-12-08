@@ -1928,7 +1928,7 @@ const SEM = (function(){
 // No semester is locked or treated as default; edits are still protected by the admin password.
 let READ_ONLY = false;
 
-document.title = SEM_PICK ? document.title : ('EE Faculty Workload — ' + SEM.label);
+document.title = SEM_PICK ? document.title : ('C&SE Faculty Workload — ' + SEM.label);
 function gotoSemester(id){
   if(!/^https?:$/.test(location.protocol)){
     // Local file: adding ?sem= would point at a file that doesn't exist (ERR_FILE_NOT_FOUND).
