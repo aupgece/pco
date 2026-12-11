@@ -1798,6 +1798,11 @@ function ensureProgramsList(){
   if(!lists.programs.some(p=>p.key==='otherDeptDemand') && !explicitlyRemovedProgramKeys.has('otherDeptDemand')){
     lists.programs.push({key:'otherDeptDemand', label:'FMs Demand by Other Depts', prefix:''});
   }
+  // "Additional courses" — a manually-managed tab (no auto code-prefix
+  // detection). Courses are filed into it via the Tab/category picker.
+  if(!lists.programs.some(p=>p.key==='additionalCourses') && !explicitlyRemovedProgramKeys.has('additionalCourses')){
+    lists.programs.push({key:'additionalCourses', label:'Additional courses', prefix:''});
+  }
 }
 
 function buildListsFromData(rows){
