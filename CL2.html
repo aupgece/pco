@@ -4115,10 +4115,15 @@ function renderStatCards(){
   const assignedCodes = new Set(data.map(r => dataRowCourseKey(r)).filter(Boolean));
 
   // Unassigned = counted courses IN the master list not matched by any data row
-  const unassignedCourses = lists.courses.filter(c => isCountedCourse(c) && !assignedCodes.has(courseListKey(c)));
+  const unassignedCountedCourses = lists.courses.filter(c => isCountedCourse(c) && !assignedCodes.has(courseListKey(c)));
+  // Courses filed under the "Additional courses" tab (Manage Lists) also show
+  // in the Unassigned Courses card/drawer when no faculty is assigned to them.
+  // They are not part of the Total/Assigned cards, so those stay unchanged.
+  const unassignedAdditional = lists.courses.filter(c => c.category === 'additionalCourses' && !assignedCodes.has(courseListKey(c)));
+  const unassignedCourses = unassignedCountedCourses.concat(unassignedAdditional);
   const unassignedCount = unassignedCourses.length;
-  // Unassigned is derived from the master list, so assigned-from-list is simply:
-  const assignedFromListCount = totalCourses - unassignedCount;
+  // Assigned-from-list is derived from the counted (Total) courses only:
+  const assignedFromListCount = totalCourses - unassignedCountedCourses.length;
 
   // FMs assigned / not assigned — only counts teaching faculty (AP / Professor /
   // Lecturer). Lab Engineers and any other designation are excluded here and
