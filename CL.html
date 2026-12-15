@@ -2304,6 +2304,123 @@ function findTimetableSectionsForCourse(courseName){
   return Object.keys(seen).sort().map(sec=>({section:sec, fm:seen[sec]}));
 }
 
+// ─── MULTI-BROWSER MERGE ─────────────────────────────────────────────────────
+// Several browsers can have this page open and edit at the same time. Instead
+// of one browser's copy overwriting the whole document (last-writer-wins, which
+// made other browsers' edits vanish or "revert"), every sync and every save
+// does a 3-way merge:
+//   base   = the last server state this browser knew about
+//   local  = what this browser has now (including unsaved edits)
+//   remote = the newest server state
+// Whatever THIS browser changed since `base` is kept; whatever OTHER browsers
+// changed is taken from `remote`. Only a true conflict (same field edited
+// differently in two browsers) falls back to this browser's value.
+let syncBase = null;     // {rows, lists} — last state known to match the server
+let lastRemote = null;   // newest server doc seen by the live listener
+const _clone = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
+const _eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const _isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
+
+// Picks the identifying field for arrays of objects (rows by id, courses by
+// code, programs by key, fms by name) — only if it is present and unique in
+// all three copies.
+function _arrKey(b, l, r){
+  const all = [b, l, r];
+  if(!all.every(arr => arr.every(_isObj))) return null;
+  if(l.length + r.length === 0) return null;
+  for(const k of ['id','key','code','name']){
+    const ok = all.every(arr => {
+      const seen = new Set();
+      return arr.every(x => {
+        const v = x[k];
+        if(v === undefined || v === null || v === '') return false;
+        if(seen.has(v)) return false;
+        seen.add(v); return true;
+      });
+    });
+    if(ok) return k;
+  }
+  return null;
+}
+
+// Arrays of plain values (sections, removedCourses, fmDemand …) merge as sets.
+function _mergeSet(b, l, r){
+  const bs = new Set(b.map(x=>JSON.stringify(x)));
+  const ls = new Set(l.map(x=>JSON.stringify(x)));
+  const removed = new Set([...bs].filter(x=>!ls.has(x)));
+  const out = r.filter(x => !removed.has(JSON.stringify(x)));
+  const have = new Set(out.map(x=>JSON.stringify(x)));
+  l.forEach(x => { const j = JSON.stringify(x); if(!bs.has(j) && !have.has(j)){ out.push(x); have.add(j); } });
+  return _clone(out);
+}
+
+// Arrays of records merge record by record (adds, deletes and field edits).
+function _mergeKeyed(b, l, r, k){
+  const bm = new Map(b.map(x=>[x[k], x]));
+  const lm = new Map(l.map(x=>[x[k], x]));
+  const rm = new Map(r.map(x=>[x[k], x]));
+  const out = [];
+  const collided = new Set();
+  r.forEach(rx => {
+    const key = rx[k], bx = bm.get(key), lx = lm.get(key);
+    if(lx === undefined){
+      // this browser deleted it: honour that unless another browser edited it meanwhile
+      if(bx !== undefined && _eq(bx, rx)) return;
+      out.push(_clone(rx));
+    } else if(bx === undefined && k === 'id' && !_eq(lx, rx)){
+      // two browsers added different rows with the same new id — keep theirs here,
+      // this browser's row is re-added below under a fresh id
+      collided.add(key);
+      out.push(_clone(rx));
+    } else {
+      out.push(merge3(bx, lx, rx));
+    }
+  });
+  let anchor = -1;
+  l.forEach(lx => {
+    const key = lx[k];
+    const inRemote = rm.has(key) && !collided.has(key);
+    if(inRemote){
+      const j = out.findIndex(x => x[k] === key);
+      if(j >= 0) anchor = j;
+      return;
+    }
+    const bx = bm.get(key);
+    if(!collided.has(key) && bx !== undefined && _eq(bx, lx)) return; // other browser deleted it, untouched here
+    const item = _clone(lx);
+    if(collided.has(key)){
+      const maxId = Math.max(0, ...out.map(x=>+x.id||0), ...l.map(x=>+x.id||0), ...r.map(x=>+x.id||0));
+      item.id = maxId + 1;
+    }
+    if(anchor >= 0 && anchor < out.length){ out.splice(anchor + 1, 0, item); anchor++; }
+    else out.push(item);
+  });
+  return out;
+}
+
+function merge3(b, l, r){
+  if(_eq(l, r)) return _clone(l);
+  if(_eq(l, b)) return _clone(r);   // nothing changed here → take theirs
+  if(_eq(r, b)) return _clone(l);   // nothing changed there → keep mine
+  if(Array.isArray(l) && Array.isArray(r)){
+    const bb = Array.isArray(b) ? b : [];
+    if([...bb, ...l, ...r].every(x => x === null || typeof x !== 'object')) return _mergeSet(bb, l, r);
+    const k = _arrKey(bb, l, r);
+    if(k) return _mergeKeyed(bb, l, r, k);
+    return _clone(l);
+  }
+  if(_isObj(l) && _isObj(r)){
+    const bb = _isObj(b) ? b : {};
+    const out = {};
+    new Set([...Object.keys(bb), ...Object.keys(l), ...Object.keys(r)]).forEach(key => {
+      const v = merge3(bb[key], l[key], r[key]);
+      if(v !== undefined) out[key] = v;
+    });
+    return out;
+  }
+  return _clone(l);
+}
+
 let unsubscribeSnapshot = null;
 let pendingRemoteUpdate = false;
 
@@ -2322,23 +2439,35 @@ function isUserEditingText(){
 }
 
 // Applies a Firestore document snapshot to local state and re-renders.
-// Called both for the very first snapshot (initial load, from cache or
-// server) and every subsequent one (a change made in this tab or any
-// other tab/device).
+// Called for the very first snapshot (initial load, from cache or server) and
+// for every later one (a change made in this tab or any other browser/device).
+// Later snapshots are MERGED into local state, so edits that are still unsaved
+// here are never thrown away by an incoming update.
 function applyRemoteSnapshot(p, isInitial){
-  const remoteRows = p.rows || [];
+  const remoteRows = Array.isArray(p.rows) ? p.rows : [];
   const remoteLists = p.lists;
   if(p.adminPassword) ADMIN_PASSWORD = p.adminPassword;
+  lastRemote = {rows:_clone(remoteRows), lists:_clone(remoteLists || null)};
 
-  if(!isInitial){
-    const rowsChanged = JSON.stringify(remoteRows) !== JSON.stringify(data);
-    const listsChanged = remoteLists && JSON.stringify(remoteLists) !== JSON.stringify(lists);
-    if(!rowsChanged && !listsChanged) return; // nothing actually new
+  let needsPush = false;   // true when this browser holds changes the server lacks
+  if(isInitial){
+    data = _clone(remoteRows);
+    if(remoteLists) lists = _clone(remoteLists);
+    else buildListsFromData(data);
+  } else {
+    const base = syncBase || {rows:[], lists:{}};
+    const rl = remoteLists || lists;
+    const merged = merge3(base, {rows:data, lists:lists}, {rows:remoteRows, lists:rl});
+    needsPush = !_eq(merged.rows, remoteRows) || !_eq(merged.lists, rl);
+    syncBase = {rows:_clone(remoteRows), lists:_clone(rl)};
+    if(_eq(merged.rows, data) && _eq(merged.lists, lists)){
+      if(needsPush) scheduleSave();
+      return; // nothing actually new
+    }
+    data = merged.rows;
+    lists = merged.lists;
   }
-
-  data = Array.isArray(remoteRows) && remoteRows.length ? remoteRows : (isInitial ? [] : data);
-  if(remoteLists) lists = remoteLists;
-  else if(isInitial) buildListsFromData(data);
+  if(isInitial) syncBase = {rows:_clone(remoteRows), lists:_clone(remoteLists || lists)};
   nextId = Math.max(0, ...data.map(r=>r.id||0)) + 1;
   mergeFall2026Lists();
   const csMigrated = ensureCourseSections();
@@ -2346,20 +2475,20 @@ function applyRemoteSnapshot(p, isInitial){
   trackKnownPrograms();
 
   if(!isInitial && isUserEditingText()){
-    // The fresh data is already applied in memory (so the next save builds
-    // on top of it, not a stale copy) — but skip the DOM re-render for now
+    // Fresh data is already merged in memory — skip the DOM re-render for now
     // so we don't interrupt whatever field they're mid-typing in. A pending
     // interval flushes the render as soon as they're done editing.
     pendingRemoteUpdate = true;
     const ind = document.getElementById('saveIndicator');
     ind.textContent = 'Synced new changes — view will refresh shortly';
     ind.className = 'save-indicator ok';
+    if(needsPush || csMigrated) scheduleSave();
     return;
   }
   pendingRemoteUpdate = false;
   renderAll();
   renderModal();
-  if(csMigrated) scheduleSave();
+  if(needsPush || csMigrated) scheduleSave();
 }
 
 // Flush a deferred re-render as soon as the user stops actively typing, so
@@ -2495,6 +2624,64 @@ function healMissingPrograms(){
 }
 
 let saveTimer = null;
+let saveRetryTimer = null;
+let saveRetries = 0;
+let saveChain = Promise.resolve();   // saves run one at a time, in order
+
+// One save = one Firestore transaction: read the newest server copy, merge
+// this browser's changes into it (see merge3), write the result. Changes made
+// in other browsers since our last sync are therefore kept, not overwritten.
+async function doSaveMerged(){
+  const ind = document.getElementById('saveIndicator');
+  try{
+    healMissingPrograms();
+    let startLocal = null, merged = null;
+    await SEM_DB.runTransaction(async tx=>{
+      const snap = await tx.get(FB_DOC);
+      const remote = snap.exists ? snap.data() : null;
+      const rRows = remote && Array.isArray(remote.rows) ? remote.rows : [];
+      startLocal = {rows:_clone(data), lists:_clone(lists)};
+      const rLists = remote && remote.lists ? remote.lists : startLocal.lists;
+      const base = syncBase || {rows:[], lists:{}};
+      merged = remote ? merge3(base, startLocal, {rows:rRows, lists:rLists}) : startLocal;
+      const unchanged = remote && _eq(merged.rows, rRows) && _eq(merged.lists, rLists);
+      if(!unchanged){
+        tx.set(FB_DOC, {rows: merged.rows, lists: merged.lists, adminPassword: ADMIN_PASSWORD, updatedAt: new Date().toISOString()});
+      }
+    });
+    // Fold in anything other browsers changed, plus anything typed here while saving.
+    const cur = {rows:data, lists:lists};
+    const adopted = merge3(startLocal, cur, merged);
+    syncBase = {rows:_clone(merged.rows), lists:_clone(merged.lists)};
+    if(!_eq(adopted.rows, data) || !_eq(adopted.lists, lists)){
+      data = adopted.rows;
+      lists = adopted.lists;
+      nextId = Math.max(0, ...data.map(r=>r.id||0)) + 1;
+      mergeFall2026Lists();
+      ensureCourseSections();
+      recomputeSnos();
+      trackKnownPrograms();
+      if(isUserEditingText()) pendingRemoteUpdate = true;
+      else { renderAll(); renderModal(); }
+    }
+    saveRetries = 0;
+    ind.textContent = 'Saved to Firebase - ' + new Date().toLocaleTimeString();
+    ind.className = 'save-indicator ok';
+  }catch(e){
+    console.error('Firebase save error:', e);
+    if(saveRetries < 6){
+      saveRetries++;
+      ind.textContent = 'Not saved yet - retrying…';
+      ind.className = 'save-indicator err';
+      clearTimeout(saveRetryTimer);
+      saveRetryTimer = setTimeout(()=>scheduleSave(true), 5000);
+    } else {
+      ind.textContent = 'Save failed - ' + e.message;
+      ind.className = 'save-indicator err';
+    }
+  }
+}
+
 // immediate=true skips the debounce and writes right away. Used for
 // discrete, infrequent actions (adding/renaming/removing a tab, adding or
 // editing a course/FM/section, bulk imports, deleting rows) so they commit
@@ -2514,34 +2701,35 @@ function scheduleSave(immediate){
   }
   ind.textContent = 'saving...'; ind.className='save-indicator';
   clearTimeout(saveTimer);
-  const doSave = async ()=>{
-    try{
-      healMissingPrograms();
-      await FB_DOC.set({rows: data, lists, adminPassword: ADMIN_PASSWORD, updatedAt: new Date().toISOString()});
-      ind.textContent = 'Saved to Firebase - ' + new Date().toLocaleTimeString();
-      ind.className = 'save-indicator ok';
-    }catch(e){
-      console.error('Firebase save error:', e);
-      ind.textContent = 'Save failed - ' + e.message;
-      ind.className = 'save-indicator err';
-    }
+  clearTimeout(saveRetryTimer);
+  const queue = ()=>{
+    saveTimer = null;
+    saveChain = saveChain.then(doSaveMerged, doSaveMerged);
   };
   if(immediate){
-    doSave();
+    queue();
     return;
   }
-  saveTimer = setTimeout(doSave, 600);
+  saveTimer = setTimeout(queue, 600);
 }
 
 // Safety net: if the debounced 600ms save is still pending when the user
 // closes the tab or navigates away (e.g. right after typing in a Notes/Rank
-// field), flush it immediately instead of losing that last edit.
+// field), flush it immediately instead of losing that last edit. A
+// transaction can't finish during unload, so merge against the newest server
+// copy this tab has seen and write that.
 ['beforeunload','pagehide'].forEach(evt=>{
   window.addEventListener(evt, ()=>{
     if(saveTimer && FB_DOC && !READ_ONLY){
       clearTimeout(saveTimer);
       saveTimer = null;
-      FB_DOC.set({rows: data, lists, adminPassword: ADMIN_PASSWORD, updatedAt: new Date().toISOString()}).catch(()=>{});
+      let out = {rows:data, lists:lists};
+      try{
+        if(lastRemote && lastRemote.lists){
+          out = merge3(syncBase || {rows:[], lists:{}}, out, lastRemote);
+        }
+      }catch(e){}
+      FB_DOC.set({rows: out.rows, lists: out.lists, adminPassword: ADMIN_PASSWORD, updatedAt: new Date().toISOString()}).catch(()=>{});
     }
   });
 });
