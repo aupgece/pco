@@ -4410,8 +4410,10 @@ function renderStatCards(){
   if(!unassignedCourses.length){
     body.innerHTML = '<div class="ua-empty">All courses have been assigned. 🎉</div>';
   } else {
-    const unassignedLabs = unassignedCourses.filter(c => isLabCourse(c));
-    const unassignedLectures = unassignedCourses.filter(c => !isLabCourse(c));
+    const isAddl = c => c.category === 'additionalCourses';
+    const unassignedAdditionalList = unassignedCourses.filter(isAddl);
+    const unassignedLabs = unassignedCourses.filter(c => !isAddl(c) && isLabCourse(c));
+    const unassignedLectures = unassignedCourses.filter(c => !isAddl(c) && !isLabCourse(c));
     const chipsFor = list => '<div class="ua-chips">' +
       list.map(c =>
         `<div class="ua-chip">
@@ -4429,6 +4431,10 @@ function renderStatCards(){
     if(unassignedLabs.length){
       html += '<div class="ua-section-title" style="margin-top:8px;">Labs (' + unassignedLabs.length + ')</div>';
       html += chipsFor(unassignedLabs);
+    }
+    if(unassignedAdditionalList.length){
+      html += '<div class="ua-section-title" style="margin-top:8px;">Additional Courses (' + unassignedAdditionalList.length + ')</div>';
+      html += chipsFor(unassignedAdditionalList);
     }
     body.innerHTML = html;
   }
