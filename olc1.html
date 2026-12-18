@@ -1784,7 +1784,17 @@ function setupFacultyCombo(inputId, listId, blankLabel, getList, onSelect, allow
     if(onSelect) onSelect(input.value);
   });
 }
-setupFacultyCombo('facultySelect', 'facultySelectList', '— select your name —', ()=> facultyList, ()=> showClasses(), true);
+setupFacultyCombo('facultySelect', 'facultySelectList', '— select your name —', ()=> facultyList, ()=>{
+  // If the admin notice makes one weekday flash in the day picker, selecting an FM
+  // loads that day's timetable straight away.
+  const ds = document.getElementById('dateInput').value;
+  const flashing = noticeDaySet();
+  if(ds && !SAT_MAP[ds] && flashing.size === 1){
+    const only = [...flashing][0];
+    if(window._ttDay !== only){ window._ttDay = only; if(window.dpRender) window.dpRender(); }
+  }
+  showClasses();
+}, true);
 setupFacultyCombo('filterFacultyEE', 'filterFacultyListEE', 'All EE faculty', ()=> facultyList, ()=> loadRecordsTable('EE'));
 setupFacultyCombo('filterFacultyCE', 'filterFacultyListCE', 'All CE faculty', ()=> facultyList, ()=> loadRecordsTable('CE'));
 setupFacultyCombo('adminFilterFaculty', 'adminFilterFacultyList', 'All faculty', ()=> facultyList, ()=> loadAdminTable());
