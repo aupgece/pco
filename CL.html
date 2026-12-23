@@ -875,6 +875,13 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
   .admin-modal .err-msg{ font-size:12px; color:var(--red); min-height:16px; margin-bottom:2px; }
   /* Manual "mark section as assigned" (Unassigned Sections drawer) */
   body.view-only .ua-admin-only{ display:none !important; }
+  /* Course loading and reports are admin only */
+  body.view-only .tabs, body.view-only .toolbar, body.view-only .summary-toolbar,
+  body.view-only .bulk-action-bar, body.view-only .stat-cards, body.view-only .program-loading,
+  body.view-only .ua-drawer, body.view-only .sem-banner, body.view-only main{ display:none !important; }
+  #lockedNotice{ display:none; max-width:420px; margin:48px auto; padding:0 20px; text-align:center; color:var(--ink); }
+  #lockedNotice p{ color:var(--ink-soft); font-size:14px; }
+  body.view-only #lockedNotice{ display:block; }
   .ua-mark-btn{
     border:1px solid var(--teal); background:#fff; color:var(--teal-deep);
     border-radius:5px; font-size:11px; font-weight:600; padding:1px 8px;
@@ -1298,6 +1305,11 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
   </div>
 </div>
 
+<div id="lockedNotice">
+  <h2>Admin access required</h2>
+  <p>Course loading and reports are visible to the admin only.</p>
+  <button type="button" class="btn primary" onclick="openAdminModal()">Log in as admin</button>
+</div>
 <div class="sem-banner" id="semBanner"></div>
 <main>
 
@@ -2088,7 +2100,7 @@ function showSemPicker(canClose){
   el.innerHTML = '<div class="sp-card">' + (canClose?'<button class="sp-x" id="spClose" aria-label="Close">×</button>':'') +
     '<aside class="sp-head">' + cap +
       '<div class="sp-eyebrow">'+dept+'</div><h2>Course Loading</h2><p class="sp-sub">Select an academic term to continue</p>' +
-      '<div class="sp-foot"><span>'+ICO.eye+'View loading</span><span>'+ICO.pen+'Edit with admin access</span><span>'+ICO.copy+'Copy setup to new term</span></div>' +
+      '<div class="sp-foot"><span>'+ICO.eye+'Admin-only viewing</span><span>'+ICO.pen+'Edit with admin access</span><span>'+ICO.copy+'Copy setup to new term</span></div>' +
     '</aside>' +
     '<section class="sp-body"><div class="sp-grid">' +
       semAcademicYears().map((ay,i)=>'<div class="sp-ay" style="--i:'+i+'"><h3>'+ICO.book+ay.label+'</h3><div class="sp-pair">' +
