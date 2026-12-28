@@ -1436,6 +1436,8 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
         <input type="text" id="fmdSearch" placeholder="Search code, course, dept, class…" style="min-width:210px;">
         <button class="btn primary" id="fmdUploadBtn" type="button" title="Upload the standard Excel sheet">📥 Upload Excel</button>
         <button class="btn" id="fmdTemplateBtn" type="button">⬇ Template</button>
+        <select id="fmdPrintDept" title="Department to print"><option value="">All departments</option></select>
+        <select id="fmdPrintShift" title="Classes to print"><option value="">Morning &amp; Evening</option><option value="reg">Morning only</option><option value="eve">Evening only</option></select>
         <button class="btn" id="fmdPrintBtn" type="button" title="Print the FMs Demand report (respects the search box)">🖨 Print Report</button>
         <button class="btn" id="fmdSecPrintBtn" type="button" title="Print every section with its assigned FM (respects the search box)">🖨 Section-wise FM Report</button>
       </div>
@@ -4993,10 +4995,10 @@ function fmdSecInfo(e){
 }
 
 // Evening classes are recognised by "ev" or "eve" in the class name (e.g. BSEEev, BSEEeve).
-const FMD_SHIFTS = [['reg','Regular classes'], ['eve','Evening classes']];
+const FMD_SHIFTS = [['reg','Morning classes'], ['eve','Evening classes']];
 function fmdIsEve(name){ return /ev/i.test(name||''); }
-// Splits one entry into its Regular and Evening parts, each with its own counts.
-// An entry with only a section count (no class names) stays under Regular.
+// Splits one entry into its Morning and Evening parts, each with its own counts.
+// An entry with only a section count (no class names) stays under Morning.
 function fmdSplit(g){
   const eve = g.sec.items.filter(i=>fmdIsEve(i.name));
   if(!eve.length) return [{...g, shift:'reg', mixed:false}];
@@ -5006,6 +5008,18 @@ function fmdSplit(g){
     return {...g, shift, mixed: reg.length>0, sec:{items, count:items.length, takenCount, openCount:items.length-takenCount}};
   };
   return reg.length ? [part('reg',reg), part('eve',eve)] : [part('eve',eve)];
+}
+
+// Department / shift chosen next to the print buttons.
+function fmdPicked(g){
+  const d = document.getElementById('fmdPrintDept')?.value || '';
+  const sh = document.getElementById('fmdPrintShift')?.value || '';
+  return (!d || (g.dept || 'Unspecified') === d) && (!sh || g.shift === sh);
+}
+function fmdPickedLabel(){
+  const d = document.getElementById('fmdPrintDept')?.value || '';
+  const sh = document.getElementById('fmdPrintShift')?.value || '';
+  return (d ? ' &nbsp;·&nbsp; ' + escHtml(d) : '') + (sh ? ' &nbsp;·&nbsp; ' + (sh === 'eve' ? 'Evening' : 'Morning') + ' classes' : '');
 }
 
 function renderFmDemand(){
@@ -5027,6 +5041,12 @@ function renderFmDemand(){
 
   const byDept = {};
   all.forEach(g=>{ const d = g.dept || 'Unspecified'; byDept[d] = (byDept[d]||0) + 1; });
+  const _pd = document.getElementById('fmdPrintDept');
+  if(_pd){
+    const cur = _pd.value;
+    _pd.innerHTML = '<option value="">All departments</option>' + Object.keys(byDept).sort().map(d=>`<option value="${escAttr(d)}">${escHtml(d)}</option>`).join('');
+    _pd.value = byDept[cur] ? cur : '';
+  }
   const _dl = document.getElementById('fmdDeptList');
   if(_dl) _dl.innerHTML = Array.from(new Set([...DEPT_OPTIONS, ...Object.keys(byDept).filter(d=>d!=='Unspecified')]))
     .map(d=>`<option value="${escAttr(d)}"></option>`).join('');
@@ -5321,7 +5341,7 @@ function printFmDemand(){
   const q = (document.getElementById('fmdSearch')?.value || '').trim().toLowerCase();
   const all = lists.fmDemand.map(e => ({e, sec: fmdSecInfo(e), dept: (e.dept||'').trim()}));
   if(!all.length){ alert('There are no FMs Demand courses to print.'); return; }
-  const rows = all.flatMap(fmdSplit).filter(g=>{
+  const rows = all.flatMap(fmdSplit).filter(fmdPicked).filter(g=>{
     if(!q) return true;
     return [g.e.code, g.e.name, g.dept, ...g.sec.items.map(i=>i.name+' '+(i.fm||''))].join(' ').toLowerCase().includes(q);
   }).sort((a,b)=>{
@@ -5329,7 +5349,7 @@ function printFmDemand(){
     if(da !== db) return da.localeCompare(db);
     return lists.fmDemand.indexOf(a.e) - lists.fmDemand.indexOf(b.e);
   });
-  if(!rows.length){ alert('No courses match your search.'); return; }
+  if(!rows.length){ alert('No courses match your selection.'); return; }
   let totSec=0, totTaken=0;
   rows.forEach(g=>{ totSec += g.sec.count; totTaken += g.sec.takenCount; });
   const allDepts = new Set(rows.map(g=>g.dept || 'Unspecified'));
@@ -5379,7 +5399,7 @@ function printFmDemand(){
   });
   const html = `<!doctype html><html><head><meta charset="utf-8"><title>FMs Demand — ${SEM.label}</title><style>${css}</style></head><body>
     <h1>FMs Demand by Other Departments</h1>
-    <div class="sub">Department of Electrical Engineering &nbsp;·&nbsp; ${SEM.label} &nbsp;·&nbsp; Generated ${new Date().toLocaleDateString()}${q ? ' &nbsp;·&nbsp; Filter: ' + escHtml(q) : ''}</div>
+    <div class="sub">Department of Electrical Engineering &nbsp;·&nbsp; ${SEM.label} &nbsp;·&nbsp; Generated ${new Date().toLocaleDateString()}${fmdPickedLabel()}${q ? ' &nbsp;·&nbsp; Filter: ' + escHtml(q) : ''}</div>
     <div class="summary-bar">${nCourses} course${nCourses===1?'':'s'} &nbsp;·&nbsp; ${allDepts.size} department${allDepts.size===1?'':'s'}${totSec ? ' &nbsp;·&nbsp; ' + totTaken + ' of ' + totSec + ' classes have an FM assigned' : ''}</div>
     <div class="legend"><span class="pill taken">confirmed</span> FM recorded in Course Loading &nbsp; <span class="pill open">open</span> no FM assigned yet</div>
     <table>
@@ -5396,44 +5416,56 @@ function printFmDemandSections(){
   fmdEnsureStore();
   const q = (document.getElementById('fmdSearch')?.value || '').trim().toLowerCase();
   const parts = lists.fmDemand.map(e => ({e, sec: fmdSecInfo(e), dept: (e.dept||'').trim()}))
-    .flatMap(fmdSplit)
+    .flatMap(fmdSplit).filter(fmdPicked)
     .filter(g => !q || [g.e.code, g.e.name, g.dept, ...g.sec.items.map(i=>i.name+' '+(i.fm||i.markFm||''))].join(' ').toLowerCase().includes(q))
     .sort((a,b)=>(a.dept||'\uFFFF').localeCompare(b.dept||'\uFFFF'));
-  if(!parts.length){ alert('There are no sections to print.'); return; }
+  if(!parts.length){ alert('There are no sections for this selection.'); return; }
 
   const sectionsOf = g => {
     const code = (g.e.code||'').trim();
     const rowsFor = code ? data.filter(r => (r.code||'').trim() === code && (r.name||'').trim()) : [];
     if(g.sec.items.length) return g.sec.items.map(i=>{
       const fms = Array.from(new Set(rowsFor.filter(r => ['s1','s2','s3'].some(f => (r[f]||'').trim() === i.name)).map(r => r.name.trim())));
-      return {name: i.name, fm: fms.join(', ') || (i.marked ? (i.markFm || 'Marked as assigned') : i.taken ? 'Assigned' : '')};
+      const names = fms.length ? fms : (i.marked && i.markFm ? [i.markFm] : []);
+      return {name: i.name, names, fm: names.join(', ') || (i.marked ? 'Marked as assigned' : i.taken ? 'Assigned' : '')};
     });
     // No class names: number the sections and list the FMs recorded for the code.
-    const fms = rowsFor.map(r => r.name.trim()).concat((code ? getEffectiveManualMarks(code) : []).map(m => m.fm || 'Marked as assigned'));
-    return Array.from({length: g.sec.count || 1}, (_, n) => ({name: 'Section ' + (n+1), fm: fms[n] || ''}));
+    const fms = rowsFor.map(r => r.name.trim()).concat((code ? getEffectiveManualMarks(code) : []).map(m => m.fm || ''));
+    return Array.from({length: g.sec.count || 1}, (_, n) => ({name: 'Section ' + (n+1), names: fms[n] ? [fms[n]] : [], fm: fms[n] || (n < fms.length ? 'Marked as assigned' : '')}));
   };
+  const rankOf = name => (lists.fms||[]).find(f=>f.name===name)?.rank || data.find(r=>(r.name||'').trim()===name && r.rank)?.rank || '';
 
   const hasEve = parts.some(g=>g.shift==='eve');
   let body = '', total = 0, assigned = 0;
-  // Department first (parts are already sorted), then Regular / Evening inside it.
+  // Department first (parts are already sorted), then Morning / Evening inside it.
   Array.from(new Set(parts.map(g=>g.dept || 'Unspecified'))).forEach((dName, idx)=>{
     let rowsHtml = '', n = 0, done = 0;
+    const byFm = new Map();
     FMD_SHIFTS.forEach(([shift, shiftLabel])=>{
       const list = parts.filter(g=>(g.dept || 'Unspecified')===dName && g.shift===shift);
       if(!list.length) return;
-      if(hasEve) rowsHtml += `<tr class="shift-row"><td colspan="5">${shiftLabel}</td></tr>`;
+      if(hasEve) rowsHtml += `<tr class="shift-row"><td colspan="6">${shiftLabel}</td></tr>`;
       list.forEach(g=>{
         sectionsOf(g).forEach(x=>{
           n++; if(x.fm) done++;
-          rowsHtml += `<tr><td>${escHtml(g.e.code||'—')}</td><td>${escHtml(g.e.name||'—')}</td><td>${escHtml(String(g.e.cr ?? ''))}</td><td>${escHtml(x.name)}</td><td>${x.fm ? escHtml(x.fm) : '<em>Not assigned</em>'}</td></tr>`;
+          x.names.forEach(nm=>{
+            if(!byFm.has(nm)) byFm.set(nm, []);
+            byFm.get(nm).push(`${g.e.code||''} ${g.e.name||''} — ${x.name}${g.shift==='eve' ? ' (Evening)' : ''}`);
+          });
+          rowsHtml += `<tr><td>${escHtml(g.e.code||'—')}</td><td>${escHtml(g.e.name||'—')}</td><td>${escHtml(String(g.e.cr ?? ''))}</td><td>${escHtml(x.name)}</td><td>${x.fm ? escHtml(x.fm) : '<em>Not assigned</em>'}</td><td>${escHtml(x.names.map(rankOf).filter(Boolean).join(', '))}</td></tr>`;
         });
       });
     });
     total += n; assigned += done;
     body += `<table${idx ? ' class="next-dept"' : ''}>
-      <thead><tr class="dept-row"><td colspan="5">Demanded by: ${escHtml(dName)} — ${done} of ${n} sections assigned</td></tr>
-      <tr><th style="width:11%">Code</th><th style="width:30%">Course Name</th><th style="width:5%">Cr</th><th style="width:20%">Section</th><th>Faculty Member</th></tr></thead>
+      <thead><tr class="dept-row"><td colspan="6">Demanded by: ${escHtml(dName)} — ${done} of ${n} sections assigned</td></tr>
+      <tr><th style="width:11%">Code</th><th style="width:28%">Course Name</th><th style="width:5%">Cr</th><th style="width:18%">Section</th><th>Faculty Member</th><th style="width:18%">Designation</th></tr></thead>
       <tbody>${rowsHtml}</tbody>
+    </table>`;
+    if(byFm.size) body += `<table>
+      <thead><tr class="dept-row"><td colspan="4">Assigned faculty — ${escHtml(dName)}</td></tr>
+      <tr><th style="width:22%">Faculty Member</th><th style="width:18%">Designation</th><th style="width:8%">Sections</th><th>Courses / Sections Assigned</th></tr></thead>
+      <tbody>${Array.from(byFm.keys()).sort().map(nm=>`<tr><td>${escHtml(nm)}</td><td>${escHtml(rankOf(nm) || '—')}</td><td>${byFm.get(nm).length}</td><td>${byFm.get(nm).map(escHtml).join('<br>')}</td></tr>`).join('')}</tbody>
     </table>`;
   });
   const css = PRINT_CSS_PROGRAM + `
@@ -5445,7 +5477,7 @@ function printFmDemandSections(){
   `;
   openPrintWindow(`<!doctype html><html><head><meta charset="utf-8"><title>Section-wise FMs — ${SEM.label}</title><style>${css}</style></head><body>
     <h1>Section-wise Faculty Assignment (Other Departments)</h1>
-    <div class="sub">Department of Electrical Engineering &nbsp;·&nbsp; ${SEM.label} &nbsp;·&nbsp; Generated ${new Date().toLocaleDateString()}${q ? ' &nbsp;·&nbsp; Filter: ' + escHtml(q) : ''}</div>
+    <div class="sub">Department of Electrical Engineering &nbsp;·&nbsp; ${SEM.label} &nbsp;·&nbsp; Generated ${new Date().toLocaleDateString()}${fmdPickedLabel()}${q ? ' &nbsp;·&nbsp; Filter: ' + escHtml(q) : ''}</div>
     <div class="summary-bar">${assigned} of ${total} sections assigned</div>
     ${body}
   </body></html>`);
