@@ -1437,7 +1437,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
         <button class="btn primary" id="fmdUploadBtn" type="button" title="Upload the standard Excel sheet">📥 Upload Excel</button>
         <button class="btn" id="fmdTemplateBtn" type="button">⬇ Template</button>
         <select id="fmdPrintDept" title="Department to show and print"><option value="">All departments</option></select>
-        <select id="fmdPrintShift" title="Classes to print"><option value="">Morning &amp; Evening</option><option value="reg">Morning only</option><option value="eve">Evening only</option></select>
+        <select id="fmdPrintShift" title="Classes to show and print"><option value="">Both (Morning &amp; Evening)</option><option value="reg">Morning only</option><option value="eve">Evening only</option></select>
         <button class="btn" id="fmdPrintBtn" type="button" title="Print the FMs Demand report (respects the search box)">🖨 Print Report</button>
         <button class="btn" id="fmdSecPrintBtn" type="button" title="Print every section with its assigned FM (respects the search box)">🖨 Section-wise FM Report</button>
       </div>
@@ -5054,10 +5054,7 @@ function renderFmDemand(){
     .sort((a,b)=>byDept[b]-byDept[a])
     .map(d=>`<div class="odf-dept-card"><div class="odf-dept-name">${escHtml(d)}</div><div class="odf-dept-count">${byDept[d]}</div></div>`).join('');
 
-  const rows = all.flatMap(fmdSplit).filter(g=>{
-    const d = document.getElementById('fmdPrintDept')?.value || '';
-    return !d || (g.dept || 'Unspecified') === d;
-  }).filter(g=>{
+  const rows = all.flatMap(fmdSplit).filter(fmdPicked).filter(g=>{
     if(!q) return true;
     const hay = [g.e.code, g.e.name, g.dept, ...g.sec.items.map(i=>i.name+' '+(i.fm||''))].join(' ').toLowerCase();
     return hay.includes(q);
@@ -5069,7 +5066,7 @@ function renderFmDemand(){
   });
 
   if(!rows.length){
-    body.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">${all.length ? 'No courses match your search' : 'No courses yet — use “Upload Excel” to add the demand sheet.'}</td></tr>`;
+    body.innerHTML = `<tr><td colspan="7" style="text-align:center;color:var(--muted);padding:20px;">${all.length ? 'No courses match your selection' : 'No courses yet — use “Upload Excel” to add the demand sheet.'}</td></tr>`;
     return;
   }
   const pills = (sec, adm)=> sec.items.length
@@ -5414,6 +5411,7 @@ function printFmDemand(){
 }
 document.getElementById('fmdPrintBtn')?.addEventListener('click', printFmDemand);
 document.getElementById('fmdPrintDept')?.addEventListener('change', renderFmDemand);
+document.getElementById('fmdPrintShift')?.addEventListener('change', renderFmDemand);
 
 // ── Print report: one row per section with its assigned FM ──────────────────
 function printFmDemandSections(){
