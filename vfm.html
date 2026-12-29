@@ -454,6 +454,7 @@
       <thead>
         <tr>
           <th>Name</th>
+          <th>CNIC No.</th>
           <th>Cell No.</th>
           <th>Email</th>
           <th>Department</th>
@@ -465,7 +466,7 @@
         </tr>
       </thead>
       <tbody id="tableBody">
-        <tr class="loading-row"><td colspan="9">Loading register…</td></tr>
+        <tr class="loading-row"><td colspan="10">Loading register…</td></tr>
       </tbody>
     </table>
     <div class="empty-state" id="emptyState" style="display:none;">
@@ -489,6 +490,10 @@
           <input type="text" id="f_name" list="fmNames" autocomplete="off" required placeholder="Type a name, or pick one from an earlier semester">
           <datalist id="fmNames"></datalist>
           <div class="field-error" id="err_name">Name is required.</div>
+        </div>
+        <div class="field">
+          <label>CNIC No.</label>
+          <input type="text" id="f_cnic" placeholder="00000-0000000-0">
         </div>
         <div class="field">
           <label>Cell No. *</label>
@@ -1031,6 +1036,7 @@ function mergeGroup(group){
   const merged = {
     id: base.id,
     name: base.name,
+    cnic: pick('cnic'),
     cell: pick('cell'),
     email: pick('email'),
     department: pick('department'),
@@ -1121,7 +1127,7 @@ async function importFromTimetable(){
 
   let ok = 0, fail = 0;
   for(const r of toAdd){
-    const record = { id: uid(), name: r.name, cell: '', email: '', department: r.department, section: r.section, qualification: '', courses: r.courses, status: r.status, session: currentSession };
+    const record = { id: uid(), name: r.name, cnic: '', cell: '', email: '', department: r.department, section: r.section, qualification: '', courses: r.courses, status: r.status, session: currentSession };
     const success = await saveRecord(record);
     if(success) ok++; else fail++;
   }
@@ -1142,6 +1148,7 @@ async function exportToExcel(){
 
     ws.columns = [
       { key: 'name', width: 26 },
+      { key: 'cnic', width: 20 },
       { key: 'cell', width: 16 },
       { key: 'email', width: 30 },
       { key: 'department', width: 24 },
@@ -1162,7 +1169,7 @@ async function exportToExcel(){
     ws.getRow(1).height = 28;
 
     const headerRow = ws.getRow(2);
-    headerRow.values = ['Name', 'Cell No.', 'Email', 'Department', 'Section', 'Courses Teaching', 'Qualification', 'Status'];
+    headerRow.values = ['Name', 'CNIC No.', 'Cell No.', 'Email', 'Department', 'Section', 'Courses Teaching', 'Qualification', 'Status'];
     headerRow.font = { bold: true, color: { argb: 'FFFFFFFF' }, size: 11 };
     headerRow.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF2F6E64' } };
     headerRow.alignment = { vertical: 'middle', horizontal: 'left' };
@@ -1171,7 +1178,7 @@ async function exportToExcel(){
     const sorted = [...records].sort((a,b) => (a.name||'').localeCompare(b.name||''));
     sorted.forEach(r => {
       ws.addRow({
-        name: r.name || '', cell: r.cell || '', email: r.email || '',
+        name: r.name || '', cnic: r.cnic || '', cell: r.cell || '', email: r.email || '',
         department: r.department || '', section: r.section || '', courses: r.courses || '',
         qualification: r.qualification || '', status: r.status || ''
       });
@@ -1318,7 +1325,7 @@ function render(){
   if(!dataLoaded){
     document.querySelector('.table-card table').style.display = 'table';
     emptyState.style.display = 'none';
-    tableBody.innerHTML = '<tr class="loading-row"><td colspan="9">Loading…</td></tr>';
+    tableBody.innerHTML = '<tr class="loading-row"><td colspan="10">Loading…</td></tr>';
     countPill.textContent = 'Loading…';
     return;
   }
@@ -1355,6 +1362,7 @@ function render(){
           <button class="icon-btn danger admin-only" onclick="deleteRecord('${r.id}')">Delete</button>
         </div>
       </td>
+      <td class="mono" style="white-space:nowrap;">${escapeHtml(r.cnic || '')}</td>
       <td class="mono">${r.cell ? `<a href="tel:${escapeHtml(String(r.cell).replace(/[^\d+]/g,''))}">${escapeHtml(r.cell)}</a>` : ''}</td>
       <td class="mono">${r.email ? `<a href="mailto:${escapeHtml(r.email)}">${escapeHtml(r.email)}</a>` : ''}</td>
       <td>${escapeHtml(r.department)}</td>
@@ -1407,7 +1415,7 @@ function previousFMs(){
       const pick = k => ((g.all.find(r => (r[k]||'').trim()) || {})[k] || '').trim();
       return {
         name: g.latest.name,
-        cell: pick('cell'), email: pick('email'),
+        cnic: pick('cnic'), cell: pick('cell'), email: pick('email'),
         department: pick('department'), qualification: pick('qualification'),
         status: g.latest.status || 'Shared FM',
         lastSession: recSession(g.latest)
@@ -1429,6 +1437,7 @@ function applyPrefill(c, overwrite){
     if(overwrite || !el.value.trim()) el.value = val || '';
   };
   set('f_name', c.name);
+  set('f_cnic', c.cnic);
   set('f_cell', c.cell);
   set('f_email', c.email);
   set('f_department', c.department);
@@ -1521,7 +1530,7 @@ document.getElementById('carryAddSelected').addEventListener('click', async ()=>
   btn.disabled = true; btn.textContent = 'Adding…';
   let ok = 0, fail = 0;
   for(const c of chosen){
-    const rec = { id: uid(), name: c.name, cell: c.cell, email: c.email, department: c.department,
+    const rec = { id: uid(), name: c.name, cnic: c.cnic, cell: c.cell, email: c.email, department: c.department,
                   section: '', courses: '', qualification: c.qualification, status: c.status, session: currentSession };
     if(await saveRecord(rec)) ok++; else fail++;
   }
@@ -1540,6 +1549,7 @@ function openEdit(id){
   document.getElementById('modalTitle').textContent = 'Edit Faculty Member';
   document.getElementById('fmId').value = r.id;
   document.getElementById('f_name').value = r.name;
+  document.getElementById('f_cnic').value = r.cnic || '';
   document.getElementById('f_cell').value = r.cell;
   document.getElementById('f_email').value = r.email;
   document.getElementById('f_department').value = r.department;
@@ -1590,6 +1600,7 @@ document.getElementById('fmForm').addEventListener('submit', async (e)=>{
   clearErrors();
 
   const name = document.getElementById('f_name').value.trim();
+  const cnic = document.getElementById('f_cnic').value.trim();
   const cell = document.getElementById('f_cell').value.trim();
   const email = document.getElementById('f_email').value.trim();
   const department = document.getElementById('f_department').value.trim();
@@ -1624,8 +1635,8 @@ document.getElementById('fmForm').addEventListener('submit', async (e)=>{
   saveBtn.textContent = 'Saving…';
 
   const record = editingId
-    ? { id: editingId, name, cell, email, department, section, qualification, courses, status, session }
-    : { id: uid(), name, cell, email, department, section, qualification, courses, status, session };
+    ? { id: editingId, name, cnic, cell, email, department, section, qualification, courses, status, session }
+    : { id: uid(), name, cnic, cell, email, department, section, qualification, courses, status, session };
 
   const ok = await saveRecord(record);
   saveBtn.disabled = false;
