@@ -1436,7 +1436,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
         <input type="text" id="fmdSearch" placeholder="Search code, course, dept, class…" style="min-width:210px;">
         <button class="btn primary" id="fmdUploadBtn" type="button" title="Upload the standard Excel sheet">📥 Upload Excel</button>
         <button class="btn" id="fmdTemplateBtn" type="button">⬇ Template</button>
-        <select id="fmdPrintDept" title="Department to print"><option value="">All departments</option></select>
+        <select id="fmdPrintDept" title="Department to show and print"><option value="">All departments</option></select>
         <select id="fmdPrintShift" title="Classes to print"><option value="">Morning &amp; Evening</option><option value="reg">Morning only</option><option value="eve">Evening only</option></select>
         <button class="btn" id="fmdPrintBtn" type="button" title="Print the FMs Demand report (respects the search box)">🖨 Print Report</button>
         <button class="btn" id="fmdSecPrintBtn" type="button" title="Print every section with its assigned FM (respects the search box)">🖨 Section-wise FM Report</button>
@@ -5055,6 +5055,9 @@ function renderFmDemand(){
     .map(d=>`<div class="odf-dept-card"><div class="odf-dept-name">${escHtml(d)}</div><div class="odf-dept-count">${byDept[d]}</div></div>`).join('');
 
   const rows = all.flatMap(fmdSplit).filter(g=>{
+    const d = document.getElementById('fmdPrintDept')?.value || '';
+    return !d || (g.dept || 'Unspecified') === d;
+  }).filter(g=>{
     if(!q) return true;
     const hay = [g.e.code, g.e.name, g.dept, ...g.sec.items.map(i=>i.name+' '+(i.fm||''))].join(' ').toLowerCase();
     return hay.includes(q);
@@ -5410,6 +5413,7 @@ function printFmDemand(){
   openPrintWindow(html);
 }
 document.getElementById('fmdPrintBtn')?.addEventListener('click', printFmDemand);
+document.getElementById('fmdPrintDept')?.addEventListener('change', renderFmDemand);
 
 // ── Print report: one row per section with its assigned FM ──────────────────
 function printFmDemandSections(){
