@@ -1439,6 +1439,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
         <select id="fmdPrintDept" title="Department to show and print"><option value="">All departments</option></select>
         <select id="fmdPrintShift" title="Classes to show and print"><option value="">Both (Morning &amp; Evening)</option><option value="reg">Morning only</option><option value="eve">Evening only</option></select>
         <button class="btn" id="fmdPrintBtn" type="button" title="Print the FMs Demand report (respects the search box)">🖨 Print Report</button>
+        <button class="btn" id="fmdLabBtn" type="button" title="Show labs demanded by each department">🧪 Labs Report</button>
         <button class="btn" id="fmdSecPrintBtn" type="button" title="Print every section with its assigned FM (respects the search box)">🖨 Section-wise FM Report</button>
       </div>
       <div style="font-size:12px; color:var(--muted); flex-basis:100%;">
@@ -1447,6 +1448,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
       </div>
     </div>
     <datalist id="fmdDeptList"></datalist>
+    <div id="fmdLabReport" style="display:none; margin:12px 0; overflow-x:auto;"></div>
     <div class="card" id="fmdAddBar" style="display:none; padding:14px 16px; margin-bottom:16px;">
       <div style="font-weight:600; font-size:13px; margin-bottom:8px;">➕ Add a course demanded by another department</div>
       <div style="display:flex; gap:8px; flex-wrap:wrap; align-items:center;">
@@ -5022,6 +5024,77 @@ function fmdPickedLabel(){
   return (d ? ' &nbsp;·&nbsp; ' + escHtml(d) : '') + (sh ? ' &nbsp;·&nbsp; ' + (sh === 'eve' ? 'Evening' : 'Morning') + ' classes' : '');
 }
 
+// ── Labs demanded by each department (display + print) ─────────────────────
+// A lab = code ending in "L" or "lab/laboratory" in the course name.
+function fmdLabData(){
+  fmdEnsureStore();
+  const q = (document.getElementById('fmdSearch')?.value || '').trim().toLowerCase();
+  const rows = lists.fmDemand
+    .filter(e => isLabCourse(e) || isLabCourseName(e.name||''))
+    .map(e => ({e, sec: fmdSecInfo(e), dept: (e.dept||'').trim()}))
+    .flatMap(fmdSplit).filter(fmdPicked)
+    .filter(g => !q || [g.e.code, g.e.name, g.dept, ...g.sec.items.map(i=>i.name+' '+(i.fm||''))].join(' ').toLowerCase().includes(q));
+  const depts = {};
+  rows.forEach(g => { const d = g.dept || 'Unspecified'; (depts[d] = depts[d] || []).push(g); });
+  const names = Object.keys(depts).sort((a,b)=> (a==='Unspecified') - (b==='Unspecified') || a.localeCompare(b));
+  const tally = list => ({
+    labs: new Set(list.map(g=>g.e.id)).size,
+    sec: list.reduce((n,g)=>n+g.sec.count, 0),
+    done: list.reduce((n,g)=>n+g.sec.takenCount, 0)
+  });
+  return {rows, depts, names, tally};
+}
+function fmdLabTables(){
+  const {rows, depts, names, tally} = fmdLabData();
+  if(!rows.length) return '';
+  const th = t => `<th style="text-align:left;">${t}</th>`;
+  const line = (label, t, bold) => `<tr${bold ? ' style="font-weight:700;"' : ''}><td>${label}</td><td>${t.labs}</td><td>${t.sec}</td><td>${t.done}</td><td>${Math.max(0, t.sec-t.done)}</td></tr>`;
+  let html = `<table style="width:100%; margin-bottom:14px;"><thead><tr>${['Department','Labs','Sections','Assigned','Open'].map(th).join('')}</tr></thead><tbody>`
+    + names.map(d => line(escHtml(d), tally(depts[d]))).join('')
+    + line('Total', tally(rows), true) + '</tbody></table>';
+  names.forEach(d => {
+    const t = tally(depts[d]);
+    html += `<h3 style="margin:12px 0 6px; font-size:14px;">${escHtml(d)} — ${t.labs} lab${t.labs===1?'':'s'}, ${t.sec} section${t.sec===1?'':'s'}</h3>
+      <table style="width:100%;"><thead><tr>${['Code','Lab Name','Cr','Sections','Classes / Assigned FM'].map(th).join('')}</tr></thead><tbody>`
+      + depts[d].map(g => {
+        const e = g.e;
+        const classes = g.sec.items.map(i => {
+          const fm = i.taken ? i.fm : i.marked ? (i.markFm || 'marked') : '';
+          return escHtml(i.name) + ' — ' + (fm ? escHtml(fm) : i.taken ? 'assigned' : '<b>open</b>');
+        }).join('<br>') || '—';
+        return `<tr><td style="white-space:nowrap;">${escHtml(e.code||'—')}</td><td>${escHtml(e.name||'—')}</td><td>${escHtml(String(e.cr ?? '') || '—')}</td><td>${g.sec.count || '—'}</td><td>${classes}</td></tr>`;
+      }).join('') + '</tbody></table>';
+  });
+  return html;
+}
+function renderFmdLabReport(){
+  const box = document.getElementById('fmdLabReport');
+  if(!box || box.style.display === 'none') return;
+  box.innerHTML = `<div style="display:flex; justify-content:space-between; align-items:center; gap:8px; margin-bottom:8px;">
+      <strong>Labs Demanded by Department</strong>
+      <button class="btn primary" type="button" onclick="printFmdLabReport()">🖨 Print / PDF</button>
+    </div>` + (fmdLabTables() || '<div style="color:var(--muted);">No labs match your selection.</div>');
+}
+function printFmdLabReport(){
+  const tables = fmdLabTables();
+  if(!tables){ alert('No labs match your selection.'); return; }
+  const q = (document.getElementById('fmdSearch')?.value || '').trim();
+  const css = PRINT_CSS_PROGRAM + `
+    thead{display:table-header-group !important;}
+    h3{page-break-after:avoid;} tr{page-break-inside:avoid;}
+  `;
+  openPrintWindow(`<!doctype html><html><head><meta charset="utf-8"><title>Labs Demand — ${SEM.label}</title><style>${css}</style></head><body>
+    <h1>Labs Demanded by Department</h1>
+    <div class="sub">Department of Electrical Engineering &nbsp;·&nbsp; ${SEM.label} &nbsp;·&nbsp; Generated ${new Date().toLocaleDateString()}${fmdPickedLabel()}${q ? ' &nbsp;·&nbsp; Filter: ' + escHtml(q) : ''}</div>
+    ${tables}
+  </body></html>`);
+}
+document.getElementById('fmdLabBtn')?.addEventListener('click', ()=>{
+  const box = document.getElementById('fmdLabReport');
+  box.style.display = box.style.display === 'none' ? '' : 'none';
+  renderFmdLabReport();
+});
+
 function renderFmDemand(){
   const body = document.getElementById('fmdBody');
   if(!body) return;
@@ -5054,6 +5127,7 @@ function renderFmDemand(){
     .sort((a,b)=>byDept[b]-byDept[a])
     .map(d=>`<div class="odf-dept-card"><div class="odf-dept-name">${escHtml(d)}</div><div class="odf-dept-count">${byDept[d]}</div></div>`).join('');
 
+  renderFmdLabReport();
   const rows = all.flatMap(fmdSplit).filter(fmdPicked).filter(g=>{
     if(!q) return true;
     const hay = [g.e.code, g.e.name, g.dept, ...g.sec.items.map(i=>i.name+' '+(i.fm||''))].join(' ').toLowerCase();
