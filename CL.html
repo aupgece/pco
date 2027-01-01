@@ -549,6 +549,12 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
     transition:box-shadow .15s, border-color .15s;
   }
   #uaDrawer{ display:none !important; }   /* courses list merged into the sections list */
+  .ua-tbl{ width:100%; border-collapse:collapse; font-size:13px; background:var(--card, #fff); margin:4px 0 10px; }
+  .ua-tbl th, .ua-tbl td{ border:1px solid rgba(108,63,235,.18); padding:7px 10px; text-align:left; vertical-align:top; }
+  .ua-tbl tbody tr:nth-child(even){ background:rgba(108,63,235,.05); }
+  .ua-tbl td:nth-child(1){ width:90px; white-space:nowrap; font-weight:700; }
+  .ua-tbl td:nth-child(2){ width:28%; }
+  .ua-sec{ display:inline-block; margin:1px 4px 3px 0; padding:1px 8px; border:1px solid var(--red); color:var(--red); border-radius:10px; font-size:12px; white-space:nowrap; }
   .stat-card.clickable{ cursor:pointer; }
   .stat-card.clickable:hover{ border-color:var(--teal); box-shadow:0 4px 16px rgba(108,63,235,.2); }
   .stat-card.clickable:hover .stat-label{ color:var(--teal-deep); }
@@ -4576,19 +4582,29 @@ function renderStatCards(){
   if(!unassignedSecItems.length){
     secHtml += '<div class="ua-empty">All sections have been assigned. 🎉</div>';
   } else {
-    const secChips = list => '<div class="ua-chips">' + list.map(it=>{
-      const c = it.c;
-      const detail = it.names
-        ? escHtml(it.names.join(', ')) + (it.remaining!==it.total ? ` (${it.remaining} of ${it.total})` : '')
-        : `${it.remaining} of ${it.total} section${it.total===1?'':'s'}`;
-      const idx = unassignedSecItems.indexOf(it);
-      return `<div class="ua-chip">
-          <span class="ua-code">${escHtml(c.code||'—')}</span>
-          <span>${escHtml(c.name)}</span>
-          <span class="ua-cr">${detail}</span>
-          ${it.key ? `<button type="button" class="ua-mark-btn ua-admin-only" data-ua-mark="${idx}" title="Mark section(s) as assigned without choosing an FM from the list">Mark assigned</button>` : ''}
-         </div>`;
-    }).join('') + '</div>';
+    // "Section — FM" pairs already assigned on a course (Course Load rows and manual marks).
+    const assignedOn = it => {
+      const out = [];
+      data.filter(r => dataRowCourseKey(r) === courseListKey(it.c)).forEach(r=>{
+        const fm = (r.name||'').trim();
+        if(!fm) return;
+        const secs = [r.s1,r.s2,r.s3].map(v=>(v||'').trim()).filter(Boolean);
+        (secs.length ? secs : ['']).forEach(sec=> out.push({sec, fm}));
+      });
+      ensureManualSections().filter(m => it.key && m.key === it.key && !out.some(o=>o.sec && o.sec===m.sec))
+        .forEach(m => out.push({sec:m.sec||'', fm:(m.fm||'marked') + ' (marked)'}));
+      return out;
+    };
+    const secChips = list => '<div style="overflow-x:auto;"><table class="ua-tbl"><thead><tr><th>Code</th><th>Course</th><th>Open sections</th><th>Assigned section — FM</th><th class="ua-admin-only"></th></tr></thead><tbody>'
+      + list.map(it=>{
+        const c = it.c, idx = unassignedSecItems.indexOf(it);
+        const open = it.names
+          ? it.names.map(n=>`<span class="ua-sec">${escHtml(n)}</span>`).join('')
+          : `<span class="ua-sec">${it.remaining} of ${it.total} section${it.total===1?'':'s'}</span>`;
+        const done = assignedOn(it).map(o=>`<div>${o.sec ? escHtml(o.sec) + ' — ' : ''}<b>${escHtml(o.fm)}</b></div>`).join('') || '<span style="color:var(--muted);">—</span>';
+        return `<tr><td class="ua-code">${escHtml(c.code||'—')}</td><td>${escHtml(c.name)}</td><td>${open}</td><td>${done}</td>
+          <td class="ua-admin-only">${it.key ? `<button type="button" class="ua-mark-btn" data-ua-mark="${idx}" title="Mark section(s) as assigned without choosing an FM from the list">Mark assigned</button>` : ''}</td></tr>`;
+      }).join('') + '</tbody></table></div>';
     secHtml += '<div class="ua-section-title">Not yet assigned to any faculty (' + courseText(unassignedSecItems) + ', ' + unassignedSecCount + ' sections)</div>';
     const count = list => list.reduce((n,it)=>n+it.remaining,0);
     [[undefined,'Department Courses'], ['addl','Additional Courses'], ['cross','Cross-Dept Load'], ['demand','FMs Demand by Other Depts']].forEach(([group,title])=>{
