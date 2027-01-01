@@ -548,6 +548,7 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
     display:flex; flex-direction:column; gap:2px;
     transition:box-shadow .15s, border-color .15s;
   }
+  #uaDrawer{ display:none !important; }   /* courses list merged into the sections list */
   .stat-card.clickable{ cursor:pointer; }
   .stat-card.clickable:hover{ border-color:var(--teal); box-shadow:0 4px 16px rgba(108,63,235,.2); }
   .stat-card.clickable:hover .stat-label{ color:var(--teal-deep); }
@@ -1104,14 +1105,10 @@ body[unresolved] {opacity: 0; display: block; overflow: hidden; position: relati
       </span>
     </div>
   </div>
-  <div class="stat-card clickable" id="statUnassigned" title="Click to show/hide unassigned courses">
-    <div class="stat-value red" id="statUnassignedVal">0</div>
-    <div class="stat-label">Unassigned Courses</div>
-    <div class="stat-hint">click to see list ↓</div>
-  </div>
-  <div class="stat-card clickable" id="statUnassignedSec" title="Click to show/hide unassigned sections">
-    <div class="stat-value red" id="statUnassignedSecVal">0</div>
-    <div class="stat-label">Unassigned Sections</div>
+  <div class="stat-card clickable" id="statUaBoth" title="Click to show/hide unassigned courses and sections">
+    <div class="stat-value red" id="statUnassignedSec"><span id="statUnassignedSecVal">0</span></div>
+    <span id="statUnassigned" hidden><span id="statUnassignedVal">0</span></span>
+    <div class="stat-label">Unassigned Courses &amp; Sections</div>
     <div class="stat-hint">click to see list ↓</div>
   </div>
   <div class="stat-card clickable" id="statFmAssigned" title="Click to view assigned faculty">
@@ -2335,7 +2332,10 @@ function findTimetableSectionsForCourse(courseName){
 let syncBase = null;     // {rows, lists} — last state known to match the server
 let lastRemote = null;   // newest server doc seen by the live listener
 const _clone = v => v === undefined ? undefined : JSON.parse(JSON.stringify(v));
-const _eq = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+// Key order is ignored: Firestore can return fields in a different order than they were saved,
+// which made a deleted item look "edited elsewhere" and come back.
+const _sorted = (k, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(x => [x, v[x]])) : v;
+const _eq = (a, b) => JSON.stringify(a, _sorted) === JSON.stringify(b, _sorted);
 const _isObj = v => v !== null && typeof v === 'object' && !Array.isArray(v);
 
 // Picks the identifying field for arrays of objects (rows by id, courses by
@@ -2850,6 +2850,15 @@ function getEffectiveManualMarks(key){
   if(!official) return marks.filter(m => !m.sec);
   const taken = getTakenSectionsForCourse(key);
   return marks.filter(m => m.sec && official.includes(m.sec) && !taken.has(m.sec));
+}
+// Removes a mark and any duplicate of it for the same course section.
+function removeManualMark(id){
+  const marks = ensureManualSections();
+  const t = marks.find(m=>m.id===id);
+  if(!t) return;
+  lists.manualSections = marks.filter(m=> m.id!==id && !(t.sec && m.key===t.key && m.sec===t.sec));
+  scheduleSave(true);
+  renderAll();
 }
 function manualCountFor(key){
   return getEffectiveManualMarks(key).reduce((n,m)=> n + (Number(m.n)||1), 0);
@@ -4471,8 +4480,12 @@ function renderStatCards(){
   //  • otherwise it falls back to the plain "Sec" count minus the number of
   //    FM rows already on that course (same rule as getRemainingSectionsCount).
   const codesInTable = new Set(data.map(r => (r.code||'').trim()).filter(Boolean));
-  // Cross-dept courses (taught by another department, e.g. MA/HU/MT) are never listed here.
-  const inSecScope = c => courseCodeProgram(c.code) !== 'otherDeptFms' && (isCountedCourse(c) || isCeCode(c) || codesInTable.has((c.code||'').trim()));
+  // Cross-Dept Load and FMs Demand courses are listed in their own groups below.
+  fmdEnsureStore();
+  // Only entries that really have sections; an empty demand entry must not hide the course.
+  const demandCodes = new Set(lists.fmDemand.filter(e=>fmdSecInfo(e).count > 0).map(e=>(e.code||'').trim()).filter(Boolean));
+  // Additional courses are always in scope and get their own group.
+  const inSecScope = c => c.category === 'additionalCourses' || courseCodeProgram(c.code) !== 'otherDeptFms' && !demandCodes.has((c.code||'').trim()) && (isCountedCourse(c) || isCeCode(c) || c.category === 'additionalCourses' || codesInTable.has((c.code||'').trim()));
   const unassignedSecItems = [];
   let unassignedSecCount = 0;
   lists.courses.filter(inSecScope).forEach(c=>{
@@ -4485,32 +4498,64 @@ function renderStatCards(){
       const manual = new Set(getEffectiveManualMarks(key).map(m=>m.sec));
       const missing = official.filter(sv=>!taken.has(sv) && !manual.has(sv));
       if(missing.length){
-        unassignedSecItems.push({c, key, names:missing, remaining:missing.length, total:official.length});
+        unassignedSecItems.push({c, key, names:missing, remaining:missing.length, total:official.length, group: c.category === 'additionalCourses' ? 'addl' : undefined});
         unassignedSecCount += missing.length;
       }
     } else {
-      const total = Number(c.totalSections)||0;
+      // An unassigned course with no section count still appears, as 1 section.
+      const total = Number(c.totalSections) || (unassignedCourses.includes(c) ? 1 : 0);
       if(!total) return;
       const rowsOnCourse = data.filter(r=>dataRowCourseKey(r)===key).length;
       const remaining = total - rowsOnCourse - manualCountFor(key);
       if(remaining > 0){
-        unassignedSecItems.push({c, key, names:null, remaining, total});
+        unassignedSecItems.push({c, key, names:null, remaining, total, group: c.category === 'additionalCourses' ? 'addl' : undefined});
         unassignedSecCount += remaining;
       }
     }
   });
+  // Open sections from the Cross-Dept Load and FMs Demand by Other Depts tabs.
+  const seenSec = new Set();
+  const addOpen = (group, c, sec) => {
+    const code = (c.code||'').trim();
+    let names = null, remaining, total;
+    if(sec.items.length){
+      names = sec.items.filter(i=>!i.taken && !i.marked).map(i=>i.name)
+        .filter(n=>{ const k = code+'|'+n; if(code && seenSec.has(k)) return false; seenSec.add(k); return true; });
+      remaining = names.length; total = sec.items.length;
+    } else {
+      total = sec.count || 0; remaining = total - (sec.takenCount || 0);
+    }
+    if(remaining > 0){
+      unassignedSecItems.push({c, key:code, names, remaining, total, group});
+      unassignedSecCount += remaining;
+    }
+  };
+  lists.courses.filter(c=>courseCodeProgram(c.code)==='otherDeptFms')
+    .forEach(c=>addOpen('cross', c, resolveOtherDeptSections(c)));
+  lists.fmDemand.forEach(e=>addOpen('demand', e, fmdSecInfo(e)));
+  // Safety net: a course with no Course Load row must never silently vanish from this list.
+  const listed = new Set(unassignedSecItems.map(it=>(it.c.code||'').trim() || it.c.name));
+  const markedOnly = [];
+  lists.courses.forEach(c=>{
+    const key = courseListKey(c), id = (c.code||'').trim() || c.name;
+    if(!key || assignedCodes.has(key) || listed.has(id)) return;
+    if(!(unassignedCourses.includes(c) || /^(EE|CE)/i.test((c.code||'').trim()))) return;
+    const marks = ensureManualSections().filter(m=>(m.key||'')===key);
+    listed.add(id);
+    if(marks.length){ markedOnly.push({c, marks}); return; }
+    const official = getCourseSections((c.code||'').trim());
+    const n = official ? official.length : (Number(c.totalSections) || 1);
+    unassignedSecItems.push({c, key, names: official || null, remaining:n, total:n, group: c.category === 'additionalCourses' ? 'addl' : undefined});
+    unassignedSecCount += n;
+  });
   uaSecItemsCache = unassignedSecItems;
 
-  // Sections an admin has manually marked as assigned (still in effect).
-  const manualDone = [];
-  lists.courses.forEach(c=>{
-    const key = courseListKey(c);
-    if(!key) return;
-    getEffectiveManualMarks(key).forEach(m=> manualDone.push({c, m}));
-  });
-  uaSecHasContent = unassignedSecCount > 0 || manualDone.length > 0;
+  uaSecHasContent = unassignedSecCount > 0 || markedOnly.length > 0;
 
   document.getElementById('statUnassignedSecVal').textContent = unassignedSecCount;
+  // A course listed in two groups or departments is counted once.
+  const courseN = list => new Set(list.map(it=>(it.c.code||'').trim() || it.c.name)).size;
+  const courseText = list => courseN(list) + ' course' + (courseN(list)===1?'':'s');
   const secCard = document.getElementById('statUnassignedSec');
   secCard.classList.toggle('active-card', uaSecDrawerOpen);
   const secDrawer = document.getElementById('uaSecDrawer');
@@ -4541,36 +4586,29 @@ function renderStatCards(){
           <span class="ua-code">${escHtml(c.code||'—')}</span>
           <span>${escHtml(c.name)}</span>
           <span class="ua-cr">${detail}</span>
-          <button type="button" class="ua-mark-btn ua-admin-only" data-ua-mark="${idx}" title="Mark section(s) as assigned without choosing an FM from the list">Mark assigned</button>
+          ${it.key ? `<button type="button" class="ua-mark-btn ua-admin-only" data-ua-mark="${idx}" title="Mark section(s) as assigned without choosing an FM from the list">Mark assigned</button>` : ''}
          </div>`;
     }).join('') + '</div>';
-    const secLectures = unassignedSecItems.filter(it=>!isLabCourse(it.c));
-    const secLabs = unassignedSecItems.filter(it=>isLabCourse(it.c));
-    secHtml += '<div class="ua-section-title">Sections not yet assigned to any faculty (' + unassignedSecCount + ')</div>';
-    if(secLectures.length){
-      secHtml += '<div class="ua-section-title" style="margin-top:8px;">Courses (' + secLectures.reduce((n,it)=>n+it.remaining,0) + ' sections)</div>';
-      secHtml += secChips(secLectures);
-    }
-    if(secLabs.length){
-      secHtml += '<div class="ua-section-title" style="margin-top:8px;">Labs (' + secLabs.reduce((n,it)=>n+it.remaining,0) + ' sections)</div>';
-      secHtml += secChips(secLabs);
-    }
+    secHtml += '<div class="ua-section-title">Not yet assigned to any faculty (' + courseText(unassignedSecItems) + ', ' + unassignedSecCount + ' sections)</div>';
+    const count = list => list.reduce((n,it)=>n+it.remaining,0);
+    [[undefined,'Department Courses'], ['addl','Additional Courses'], ['cross','Cross-Dept Load'], ['demand','FMs Demand by Other Depts']].forEach(([group,title])=>{
+      const list = unassignedSecItems.filter(it=>it.group===group);
+      if(!list.length) return;
+      secHtml += '<div class="ua-section-title" style="margin-top:14px;">' + title + ' (' + courseText(list) + ', ' + count(list) + ' sections)</div>';
+      [['Courses', list.filter(it=>!isLabCourse(it.c))], ['Labs', list.filter(it=>isLabCourse(it.c))]].forEach(([label,sub])=>{
+        if(!sub.length) return;
+        secHtml += '<div class="ua-section-title" style="margin-top:8px;">' + label + ' (' + courseN(sub) + ', ' + count(sub) + ' sections)</div>' + secChips(sub);
+      });
+    });
   }
-  if(manualDone.length){
-    const total = manualDone.reduce((n,x)=> n + (Number(x.m.n)||1), 0);
-    secHtml += '<div class="ua-section-title" style="margin-top:14px;">Marked as assigned manually (' + total + ') — not counted above</div>';
-    secHtml += '<div class="ua-chips">' + manualDone.map(({c,m})=>{
-      const what = m.sec ? escHtml(m.sec) : `${Number(m.n)||1} section${(Number(m.n)||1)===1?'':'s'}`;
-      const who = m.fm ? `<span class="ua-fm-tag">→ ${escHtml(m.fm)}</span>` : '<span class="ua-fm-tag">→ (no name)</span>';
-      return `<div class="ua-chip ua-done">
-          <span class="ua-code">✓ ${escHtml(c.code||'—')}</span>
+  if(markedOnly.length){
+    secHtml += '<div class="ua-section-title" style="margin-top:14px;">Marked as assigned, but no Course Load row (not counted)</div><div class="ua-chips">'
+      + markedOnly.map(({c,marks})=> marks.map(m=>`<div class="ua-chip">
+          <span class="ua-code">${escHtml(c.code||'—')}</span>
           <span>${escHtml(c.name)}</span>
-          <span class="ua-cr">${what}</span>
-          ${who}
-          <button type="button" class="ua-mark-btn ua-admin-only" data-ua-edit="${escAttr(m.id)}" title="Edit / add the faculty name">✎</button>
-          <button type="button" class="ua-mark-btn subtle ua-admin-only" data-ua-undo="${escAttr(m.id)}" title="Un-mark — puts the section back in Unassigned">Undo</button>
-         </div>`;
-    }).join('') + '</div>';
+          <span class="ua-cr">${escHtml(m.sec || ((Number(m.n)||1) + ' section'))}${m.fm ? ' → ' + escHtml(m.fm) : ''}</span>
+          <button type="button" class="ua-mark-btn ua-admin-only" data-ua-undo="${escAttr(m.id)}">Remove mark</button>
+        </div>`).join('')).join('') + '</div>';
   }
   secBody.innerHTML = secHtml;
 
@@ -4714,11 +4752,14 @@ function renderStatCards(){
 }
 
 // Toggle drawer on card or header click
-document.getElementById('statUnassigned').addEventListener('click', toggleUaDrawer);
-document.getElementById('uaDrawerHeader').addEventListener('click', toggleUaDrawer);
+// One card, one list: unassigned courses are shown through their sections.
+document.getElementById('statUaBoth').addEventListener('click', ()=>{
+  toggleUaSecDrawer();
+  document.getElementById('statUaBoth').classList.toggle('active-card', uaSecDrawerOpen);
+});
+document.getElementById('uaDrawerHeader').addEventListener('click', ()=>{ toggleUaDrawer(); document.getElementById('statUaBoth').classList.toggle('active-card', uaSecDrawerOpen); });
 
-document.getElementById('statUnassignedSec').addEventListener('click', toggleUaSecDrawer);
-document.getElementById('uaSecDrawerHeader').addEventListener('click', toggleUaSecDrawer);
+document.getElementById('uaSecDrawerHeader').addEventListener('click', ()=>{ toggleUaSecDrawer(); document.getElementById('statUaBoth').classList.toggle('active-card', uaSecDrawerOpen); });
 
 function toggleUaSecDrawer(){
   if(!uaSecHasContent) return;
@@ -4981,7 +5022,8 @@ function fmdSecInfo(e){
     ['s1','s2','s3'].forEach(f=>{ const v = (r[f]||'').trim(); if(v && fm) secToFm[v] = fm; });
   });
   // Manually "marked as assigned" classes (no Course Load row)
-  const marks = code ? getEffectiveManualMarks(code) : [];
+  // All marks for this code: class names here need not be in the official section list.
+  const marks = code ? ensureManualSections().filter(m => (m.key||'') === code) : [];
   const markBySec = {};
   marks.forEach(m=>{ if(m.sec) markBySec[m.sec] = m; });
   const items = (e.classes||[]).map(n => {
@@ -5388,8 +5430,7 @@ document.getElementById('odfBody')?.addEventListener('click', (ev)=>{
   const ub = ev.target.closest('.fmd-unmark');
   if(ub){
     const marks = ensureManualSections();
-    const i = marks.findIndex(m=>m.id===ub.getAttribute('data-mark-id'));
-    if(i>=0){ marks.splice(i,1); scheduleSave(true); renderAll(); }
+    removeManualMark(ub.getAttribute('data-mark-id'));
   }
 });
 document.getElementById('fmdBody')?.addEventListener('click', (ev)=>{
@@ -5398,8 +5439,7 @@ document.getElementById('fmdBody')?.addEventListener('click', (ev)=>{
   const ub = ev.target.closest('.fmd-unmark');
   if(ub && isAdmin){
     const marks = ensureManualSections();
-    const i = marks.findIndex(m=>m.id===ub.getAttribute('data-mark-id'));
-    if(i>=0){ marks.splice(i,1); scheduleSave(true); renderAll(); }
+    removeManualMark(ub.getAttribute('data-mark-id'));
   }
 });
 
