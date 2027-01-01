@@ -4471,7 +4471,8 @@ function renderStatCards(){
   //  • otherwise it falls back to the plain "Sec" count minus the number of
   //    FM rows already on that course (same rule as getRemainingSectionsCount).
   const codesInTable = new Set(data.map(r => (r.code||'').trim()).filter(Boolean));
-  const inSecScope = c => isCountedCourse(c) || isCeCode(c) || codesInTable.has((c.code||'').trim());
+  // Cross-dept courses (taught by another department, e.g. MA/HU/MT) are never listed here.
+  const inSecScope = c => courseCodeProgram(c.code) !== 'otherDeptFms' && (isCountedCourse(c) || isCeCode(c) || codesInTable.has((c.code||'').trim()));
   const unassignedSecItems = [];
   let unassignedSecCount = 0;
   lists.courses.filter(inSecScope).forEach(c=>{
